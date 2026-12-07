@@ -9,14 +9,11 @@ enum PlayerPlacement {
         CGRect(x: panel.minX, y: panel.maxY - height, width: panel.width, height: height)
     }
 
-    static func iconLeadingX(for buttonFrame: CGRect, imageWidth: CGFloat, activationPoint: CGPoint?) -> CGFloat {
-        let center: CGFloat
+    static func iconLeadingX(for iconFrame: CGRect, in buttonFrame: CGRect, activationPoint: CGPoint?) -> CGFloat {
         if let activationPoint, !buttonFrame.insetBy(dx: -4, dy: -4).contains(activationPoint) {
-            center = activationPoint.x
-        } else {
-            center = buttonFrame.midX
+            return activationPoint.x + iconFrame.minX - buttonFrame.midX
         }
-        return center - imageWidth / 2
+        return iconFrame.minX
     }
 
     static func click(leadingX: CGFloat, size: CGSize, visibleFrame: CGRect, menuBarBottom: CGFloat) -> CGRect {
@@ -46,13 +43,20 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
     var onVisibilityChange: (Bool) -> Void = { _ in }
     var isVisible: Bool { window?.isVisible == true }
 
-    func show<Content: View>(under button: NSStatusBarButton, activationPoint: CGPoint? = nil, content: Content) {
+    func show<Content: View>(
+        under button: NSStatusBarButton, aligningTo icon: NSView? = nil,
+        activationPoint: CGPoint? = nil, content: Content
+    ) {
         guard let buttonWindow = button.window else { return }
+        button.layoutSubtreeIfNeeded()
         let anchorFrame = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+        let iconFrame = icon.map { buttonWindow.convertToScreen($0.convert($0.bounds, to: nil)) }
+            ?? CGRect(x: anchorFrame.midX - (button.image?.size.width ?? 0) / 2,
+                      y: anchorFrame.minY, width: button.image?.size.width ?? 0, height: anchorFrame.height)
         let clickedScreen = activationPoint.flatMap { point in NSScreen.screens.first { $0.frame.contains(point) } }
         guard let screen = clickedScreen ?? buttonWindow.screen else { return }
         let anchorX = PlayerPlacement.iconLeadingX(
-            for: anchorFrame, imageWidth: button.image?.size.width ?? anchorFrame.width, activationPoint: activationPoint
+            for: iconFrame, in: anchorFrame, activationPoint: activationPoint
         )
         let size = PlayerPlacement.clickSize
         let menuBarBottom = screen.frame.maxY - max(screen.safeAreaInsets.top, NSStatusBar.system.thickness)
@@ -77,12 +81,6 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
         onVisibilityChange(true)
         window.setFrame(frame, display: true)
         window.makeKeyAndOrderFront(nil)
-        button.highlight(true)
-        // The status item's mouse-up tracking can clear its highlight after sending the action.
-        Task { @MainActor [weak self, weak window, weak button] in
-            guard let self, let window, self.window === window else { return }
-            button?.highlight(true)
-        }
         installMonitors()
         let gap = min(menuBarBottom, screen.visibleFrame.maxY) - window.frame.maxY
         let offset = window.frame.minX - anchorX
@@ -96,7 +94,6 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
         mouseMonitor = nil
         localMonitor = nil
         self.window = nil
-        anchor?.highlight(false)
         anchor = nil
         window.delegate = nil
         window.close()

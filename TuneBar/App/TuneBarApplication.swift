@@ -171,7 +171,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             activationPoint = nil
         }
-        clickPanel.show(under: button, activationPoint: activationPoint, content: clickContent(store: store))
+        let icon = statusDisc.isHidden && waveform.isHidden ? nil : statusDisc
+        clickPanel.show(under: button, aligningTo: icon, activationPoint: activationPoint,
+                        content: clickContent(store: store))
     }
 
     private func clickContent(store: MediaStore) -> some View {
@@ -357,15 +359,21 @@ private final class StatusSelectionView: NSView {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = 13.5
-        layer?.backgroundColor = NSColor.systemBlue.withAlphaComponent(0.40).cgColor
         layer?.borderWidth = 0.75
-        layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
         isHidden = true
         setAccessibilityElement(false)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("Status selection is created in code.") }
+
+    override var wantsUpdateLayer: Bool { true }
+
+    override func updateLayer() {
+        let foreground = NSColor.labelColor
+        layer?.backgroundColor = foreground.withAlphaComponent(0.12).cgColor
+        layer?.borderColor = foreground.withAlphaComponent(0.18).cgColor
+    }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }

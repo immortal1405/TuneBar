@@ -155,7 +155,7 @@ final class MusicMediaProvider: MediaProvider {
         }
         do {
             try await events.send(command, track: expectedTrack, session: session)
-            if let matches = confirmation(for: command) {
+            if let (setting, matches) = confirmation(for: command) {
                 for delay in [Duration.zero, .milliseconds(175)] {
                     try await Task.sleep(for: delay)
                     let snapshot = try await events.read(session)
@@ -167,7 +167,7 @@ final class MusicMediaProvider: MediaProvider {
                         return
                     }
                 }
-                throw MusicEventError.settingUnconfirmed
+                throw MusicEventError.settingUnconfirmed(setting)
             }
         } catch {
             guard self.session == session else { throw MusicEventError.trackChanged }
@@ -181,11 +181,11 @@ final class MusicMediaProvider: MediaProvider {
         }
     }
 
-    private func confirmation(for command: MediaCommand) -> ((MusicOptions) -> Bool)? {
+    private func confirmation(for command: MediaCommand) -> (String, (MusicOptions) -> Bool)? {
         switch command {
-        case .setFavorite(let value): { $0.favorite == value }
-        case .setShuffle(let value): { $0.shuffle == value }
-        case .setRepeat(let mode): { $0.repeatMode == mode }
+        case .setFavorite(let value): ("Favorite", { $0.favorite == value })
+        case .setShuffle(let value): ("Shuffle", { $0.shuffle == value })
+        case .setRepeat(let mode): ("Loop", { $0.repeatMode == mode })
         default: nil
         }
     }

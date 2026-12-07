@@ -27,7 +27,7 @@ struct MusicSession: Equatable, Sendable {
 
 enum MusicEventError: LocalizedError, Equatable {
     case processGone, consentNeeded, permissionDenied, timedOut, trackChanged, unsupported, malformedReply
-    case settingUnconfirmed
+    case settingUnconfirmed(String)
     case appleEvent(OSStatus)
 
     init(status: OSStatus) {
@@ -49,7 +49,7 @@ enum MusicEventError: LocalizedError, Equatable {
         case .trackChanged: "The active track changed."
         case .unsupported: "This action is unavailable for the active track."
         case .malformedReply: "Music returned an unexpected response."
-        case .settingUnconfirmed: "Music didn’t confirm the change."
+        case .settingUnconfirmed(let setting): "Music didn’t change \(setting) for this playback."
         case .appleEvent(let code): "Music could not complete the request (\(code))."
         }
     }
@@ -146,9 +146,11 @@ private struct Transaction {
         let playback = try playbackState()
         let position = try number(.position)
         let sampledAt = ContinuousClock.now
+        let playlist = try? field(.currentPlaylist)
+        let repeatMode = (try? field(.repeatMode)).flatMap { Self.repeatMode(for: $0.enumCodeValue) }
         let options = MusicOptions(
-            shuffle: shuffleState(),
-            repeatMode: (try? field(.repeatMode)).flatMap { Self.repeatMode(for: $0.enumCodeValue) },
+            shuffle: shuffleState(in: playlist),
+            repeatMode: Self.availableRepeatMode(repeatMode, hasPlaylist: playlist != nil),
             favorite: (try? field(.favorite, of: track)?.coerce(toDescriptorType: DescType(typeBoolean)))?.booleanValue
         )
         guard let after = try currentTrack(), track.data == after.data else {
@@ -191,8 +193,8 @@ private struct Transaction {
         return nil
     }
 
-    private func shuffleState() -> Bool? {
-        guard let playlist = try? field(.currentPlaylist),
+    private func shuffleState(in playlist: NSAppleEventDescriptor?) -> Bool? {
+        guard let playlist,
               (try? field(.objectClass, of: playlist)?.typeCodeValue) == 0x63557350, // cUsP
               (try? field(.playlistKind, of: playlist)?.enumCodeValue) == 0x6b4e6f6e else { return nil } // kNon
         return (try? field(.shuffle)?.coerce(toDescriptorType: DescType(typeBoolean)))?.booleanValue
@@ -322,6 +324,12 @@ private struct Transaction {
 
     private static func repeatMode(for code: DescType) -> MusicRepeat? {
         repeatCodes.first { $0.value == code }?.key
+    }
+
+    private static func availableRepeatMode(_ mode: MusicRepeat?, hasPlaylist: Bool) -> MusicRepeat? {
+        // Music can report Off even for playback contexts where repeat writes are ignored.
+        if mode == .off && !hasPlaylist { return nil }
+        return mode
     }
 
     private static func repeatCode(for mode: MusicRepeat) -> DescType {

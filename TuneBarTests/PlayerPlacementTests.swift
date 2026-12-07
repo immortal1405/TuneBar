@@ -61,24 +61,27 @@ struct PlayerPlacementTests {
         let screen = try #require(window.screen)
         let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
         let panel = ClickPlayerPanel()
+        var visibility: [Bool] = []
+        panel.onVisibilityChange = { visibility.append($0) }
         defer { panel.dismiss() }
 
         panel.show(under: button, content: Text("TuneBar"))
         try #require(panel.isVisible)
-        #expect(button.cell?.isHighlighted == true)
+        #expect(visibility == [true])
         panel.dismissForExternalClick(at: CGPoint(x: anchor.midX, y: anchor.midY))
         #expect(panel.isVisible)
         panel.dismissForExternalClick(at: CGPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY))
         #expect(!panel.isVisible)
-        #expect(button.cell?.isHighlighted == false)
+        #expect(visibility == [true, false])
     }
 
     @Test
     func pointerActivationRecoversWhenTheStatusButtonFrameIsDisplaced() {
-        let button = CGRect(x: 1160, y: 1074, width: 24, height: 38)
-        #expect(PlayerPlacement.iconLeadingX(for: button, imageWidth: 18, activationPoint: nil) == 1163)
-        #expect(PlayerPlacement.iconLeadingX(for: button, imageWidth: 18, activationPoint: CGPoint(x: 1164, y: 1092)) == 1163)
-        #expect(PlayerPlacement.iconLeadingX(for: button, imageWidth: 18, activationPoint: CGPoint(x: 1284, y: 1092)) == 1275)
+        let button = CGRect(x: 1160, y: 1074, width: 60, height: 38)
+        let disc = CGRect(x: 1167, y: 1083, width: 20, height: 20)
+        #expect(PlayerPlacement.iconLeadingX(for: disc, in: button, activationPoint: nil) == 1167)
+        #expect(PlayerPlacement.iconLeadingX(for: disc, in: button, activationPoint: CGPoint(x: 1211, y: 1092)) == 1167)
+        #expect(PlayerPlacement.iconLeadingX(for: disc, in: button, activationPoint: CGPoint(x: 1284, y: 1092)) == 1261)
     }
 
     @Test

@@ -183,27 +183,29 @@ struct PlayerView: View {
     private func transport(_ track: MediaSnapshot) -> some View {
         let primary = Color.white.opacity(0.94)
         let secondary = Color.white.opacity(0.68)
+        let accent = playbackAccent
         let playing = track.playback == .playing
         return HStack(spacing: isNotch ? 10 : 4) {
             if let openOutputMenu {
-                symbolButton("Audio Output", symbol: "airplay.audio", tint: secondary, size: 13,
-                             active: outputPicker?.isPresented == true, action: openOutputMenu)
+                let active = outputPicker?.isPresented == true
+                symbolButton("Audio Output", symbol: "airplay.audio", tint: active ? accent : secondary,
+                             size: 13, active: active, action: openOutputMenu)
             }
             if !isNotch, let shuffle = track.options.shuffle {
                 control(shuffle ? "Turn Shuffle Off" : "Turn Shuffle On", symbol: "shuffle",
-                        .setShuffle(!shuffle), tint: shuffle ? .orange : secondary, active: shuffle)
+                        .setShuffle(!shuffle), tint: shuffle ? accent : secondary, active: shuffle)
                     .transition(.opacity.combined(with: .scale(scale: 0.8)))
             }
             Spacer(minLength: 0)
             control("Previous Track", symbol: "backward.fill", .previous, enabled: track.capabilities.canPrevious,
-                    tint: primary, size: 15)
+                    tint: primary, size: 15, showsBackground: false)
             control(
                 playing ? "Pause" : "Play", symbol: playing ? "pause.fill" : "play.fill",
                 playing ? .pause : .play, enabled: playing ? track.capabilities.canPause : track.capabilities.canPlay,
-                tint: primary, size: 18, prominent: true
+                tint: primary, size: 18, prominent: true, showsBackground: false
             )
             control("Next Track", symbol: "forward.fill", .next, enabled: track.capabilities.canNext,
-                    tint: primary, size: 15)
+                    tint: primary, size: 15, showsBackground: false)
             Spacer(minLength: 0)
             if !isNotch, let repeatMode = track.options.repeatMode {
                 let label = switch repeatMode {
@@ -212,17 +214,24 @@ struct PlayerView: View {
                 case .one: "Loop One"
                 }
                 control(label, symbol: repeatMode == .one ? "repeat.1" : "repeat", .setRepeat(repeatMode.next),
-                        tint: repeatMode == .off ? secondary : .orange, active: repeatMode != .off)
+                        tint: repeatMode == .off ? secondary : accent, active: repeatMode != .off)
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: track.options.shuffle != nil)
     }
 
+    private var playbackAccent: Color {
+        guard let rgb = artworkStore?.tint else { return .white }
+        return Color(red: rgb.red * 0.6 + 0.4, green: rgb.green * 0.6 + 0.4, blue: rgb.blue * 0.6 + 0.4)
+    }
+
     private func control(
         _ title: String, symbol: String, _ command: MediaCommand, enabled: Bool = true,
-        tint: Color, size: CGFloat = 12, active: Bool = false, prominent: Bool = false
+        tint: Color, size: CGFloat = 12, active: Bool = false, prominent: Bool = false,
+        showsBackground: Bool = true
     ) -> some View {
-        symbolButton(title, symbol: symbol, tint: tint, size: size, active: active, prominent: prominent) {
+        symbolButton(title, symbol: symbol, tint: tint, size: size, active: active, prominent: prominent,
+                     showsBackground: showsBackground) {
             Task { await store.send(command) }
         }
         .disabled(!enabled)
@@ -231,7 +240,8 @@ struct PlayerView: View {
 
     private func symbolButton(
         _ title: String, symbol: String, tint: Color, size: CGFloat = 12,
-        active: Bool = false, prominent: Bool = false, action: @escaping () -> Void
+        active: Bool = false, prominent: Bool = false, showsBackground: Bool = true,
+        action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
@@ -241,15 +251,18 @@ struct PlayerView: View {
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: symbol)
                 .frame(width: prominent ? 34 : 27, height: prominent ? 34 : 27)
                 .background {
-                    Circle().fill(active ? tint.opacity(0.24) : .white.opacity(prominent ? 0.13 : 0.04))
+                    if showsBackground {
+                        Circle().fill(active ? tint.opacity(0.24) : .white.opacity(0.04))
+                    }
                 }
                 .overlay {
                     Circle().strokeBorder(tint.opacity(active ? 0.36 : 0), lineWidth: 1)
                 }
                 .contentShape(Circle())
                 .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: active)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.4), value: tint)
         }
-        .buttonStyle(PlayerPressStyle())
+        .buttonStyle(PlayerPressStyle(showsBackground: showsBackground))
         .accessibilityLabel(title)
         .help(title)
     }
@@ -263,14 +276,16 @@ struct PlayerView: View {
 }
 
 private struct PlayerPressStyle: ButtonStyle {
+    let showsBackground: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.90 : 1)
             .background {
-                Circle()
-                    .fill(.white.opacity(configuration.isPressed ? 0.14 : 0))
+                if showsBackground && configuration.isPressed {
+                    Circle().fill(.white.opacity(0.14))
+                }
             }
             .animation(reduceMotion ? nil : .easeOut(duration: configuration.isPressed ? 0.07 : 0.15),
                        value: configuration.isPressed)
