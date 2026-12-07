@@ -1,0 +1,111 @@
+[
+  {
+    "case": "playing",
+    "snapshot": {
+      "state": "ready",
+      "sessionGeneration": 1,
+      "itemKey": "mock-001",
+      "title": "Afsana",
+      "artist": "Niyam",
+      "album": "Afsana - Single",
+      "durationSeconds": 186,
+      "positionSeconds": 52,
+      "playback": "playing",
+      "capabilities": {
+        "canPlay": true,
+        "canPause": true,
+        "canNext": true,
+        "canPrevious": true,
+        "canSeek": true
+      }
+    }
+  },
+  {
+    "case": "paused",
+    "snapshot": {
+      "state": "ready",
+      "sessionGeneration": 1,
+      "itemKey": "mock-001",
+      "title": "Afsana",
+      "artist": "Niyam",
+      "album": "Afsana - Single",
+      "durationSeconds": 186,
+      "positionSeconds": 63,
+      "playback": "paused",
+      "capabilities": {
+        "canPlay": true,
+        "canPause": true,
+        "canNext": true,
+        "canPrevious": true,
+        "canSeek": true
+      }
+    }
+  },
+  {
+    "case": "next-track",
+    "snapshot": {
+      "state": "ready",
+      "sessionGeneration": 1,
+      "itemKey": "mock-002",
+      "title": "Ghar",
+      "artist": "Bharat Chauhan",
+      "album": "Ghar - Single",
+      "durationSeconds": 305,
+      "positionSeconds": 0,
+      "playback": "playing",
+      "capabilities": {
+        "canPlay": true,
+        "canPause": true,
+        "canNext": true,
+        "canPrevious": true,
+        "canSeek": true
+      }
+    }
+  },
+  {
+    "case": "unknown-duration",
+    "snapshot": {
+      "state": "ready",
+      "sessionGeneration": 1,
+      "itemKey": "mock-radio",
+      "title": "Example station",
+      "artist": null,
+      "album": null,
+      "durationSeconds": null,
+      "positionSeconds": null,
+      "playback": "playing",
+      "capabilities": {
+        "canPlay": true,
+        "canPause": true,
+        "canNext": true,
+        "canPrevious": true,
+        "canSeek": false
+      }
+    }
+  },
+  {
+    "case": "closed",
+    "snapshot": {
+      "state": "closed"
+    }
+  },
+  {
+    "case": "no-track",
+    "snapshot": {
+      "state": "noTrack"
+    }
+  },
+  {
+    "case": "permission-denied",
+    "snapshot": {
+      "state": "permissionRequired"
+    }
+  },
+  {
+    "case": "timeout",
+    "snapshot": {
+      "state": "unavailable",
+      "reason": "Apple Event timeout"
+    }
+  }
+]

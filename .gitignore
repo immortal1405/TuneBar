@@ -1,0 +1,6 @@
+.DS_Store
+/ui/*.png
+/build/
+/DerivedData/
+*.xcuserstate
+xcuserdata/

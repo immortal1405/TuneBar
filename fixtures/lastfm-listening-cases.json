@@ -1,0 +1,43 @@
+{
+  "description": "Synthetic listening tracker test vectors; not live listening history. All durations in seconds.",
+  "cases": [
+    {
+      "name": "half_duration",
+      "duration": 180,
+      "confirmed_listening": 90,
+      "eligible": true
+    },
+    {
+      "name": "four_minute_cap",
+      "duration": 600,
+      "confirmed_listening": 240,
+      "eligible": true
+    },
+    {
+      "name": "minimum_duration_excluded",
+      "duration": 30,
+      "confirmed_listening": 30,
+      "eligible": false
+    },
+    {
+      "name": "seek_does_not_count",
+      "duration": 180,
+      "confirmed_listening": 10,
+      "position_after_seek": 100,
+      "eligible": false
+    },
+    {
+      "name": "paused_time_excluded",
+      "duration": 180,
+      "confirmed_listening": 50,
+      "paused_seconds": 80,
+      "eligible": false
+    },
+    {
+      "name": "unknown_duration",
+      "duration": null,
+      "confirmed_listening": 300,
+      "eligible": false
+    }
+  ]
+}
