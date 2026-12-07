@@ -2,6 +2,8 @@ import AppKit
 import SwiftUI
 
 enum PlayerPlacement {
+    static let clickSize = CGSize(width: 330, height: 190)
+
     static func click(centerX: CGFloat, size: CGSize, visibleFrame: CGRect, menuBarBottom: CGFloat) -> CGRect {
         let margin: CGFloat = 6
         let left = visibleFrame.minX + margin
@@ -28,7 +30,7 @@ final class ClickPlayerPanel {
     func show<Content: View>(under button: NSStatusBarButton, content: Content) {
         guard let buttonWindow = button.window, let screen = buttonWindow.screen else { return }
         let anchorFrame = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
-        let size = CGSize(width: 330, height: 174)
+        let size = PlayerPlacement.clickSize
         let menuBarBottom = screen.frame.maxY - max(screen.safeAreaInsets.top, NSStatusBar.system.thickness)
         let frame = PlayerPlacement.click(
             centerX: anchorFrame.midX, size: size, visibleFrame: screen.visibleFrame, menuBarBottom: menuBarBottom
@@ -43,14 +45,15 @@ final class ClickPlayerPanel {
         window.backgroundColor = .clear
         window.hasShadow = true
         window.level = .popUpMenu
+        window.animationBehavior = .none
         window.collectionBehavior = [.moveToActiveSpace, .transient]
         window.isReleasedWhenClosed = false
         self.window = window
         anchor = button
+        onVisibilityChange(true)
         window.setFrame(frame, display: true)
         window.makeKeyAndOrderFront(nil)
         installMonitors()
-        onVisibilityChange(true)
     }
 
     func dismiss() {
@@ -61,7 +64,7 @@ final class ClickPlayerPanel {
         localMonitor = nil
         self.window = nil
         anchor = nil
-        window.orderOut(nil)
+        window.close()
         onVisibilityChange(false)
     }
 

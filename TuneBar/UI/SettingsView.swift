@@ -5,10 +5,14 @@ struct SettingsView: View {
     let scenarios: [MockScenario]
     let onSelect: (MockScenario.ID) -> Void
     let retry: () -> Void
+    let onNotchHoverChange: (Bool) -> Void
     @State private var selection = "closed"
+    @AppStorage(PlayerPreferences.notchHoverKey) private var notchHoverEnabled = true
 
     var body: some View {
         Form {
+            Toggle("Show player on notch hover", isOn: $notchHoverEnabled)
+                .onChange(of: notchHoverEnabled) { _, enabled in onNotchHoverChange(enabled) }
             if scenarios.isEmpty {
                 Text(store.state.musicStatus)
                     .fixedSize(horizontal: false, vertical: true)

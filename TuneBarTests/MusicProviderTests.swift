@@ -123,6 +123,8 @@ private actor ControlledMusicEvents: MusicEvents {
         if case .pause = command { playback = .paused }
     }
 
+    func artwork(for track: TrackIdentity, session: MusicSession) -> Data? { nil }
+
     func setReadError(_ error: MusicEventError?) { readError = error }
 
     func finishFirstRead() {

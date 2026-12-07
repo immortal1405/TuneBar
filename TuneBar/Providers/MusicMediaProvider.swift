@@ -29,6 +29,13 @@ final class MusicMediaProvider: MediaProvider {
 
     func updates() -> AsyncStream<ProviderState> { stream }
 
+    func artwork(for track: TrackIdentity) async throws -> Data? {
+        guard let session, state.snapshot?.identity == track else { return nil }
+        let result = try await events.artwork(for: track, session: session)
+        guard self.session == session, state.snapshot?.identity == track else { return nil }
+        return result
+    }
+
     func startMonitoring() {
         guard observers.isEmpty else { return }
         let workspace = NSWorkspace.shared.notificationCenter

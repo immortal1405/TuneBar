@@ -10,14 +10,19 @@ final class MediaStore {
 
     private let provider: any MediaProvider
     private var observation: Task<Void, Never>?
+    var onTrackChange: ((TrackIdentity?) -> Void)?
 
     init(provider: any MediaProvider, initial: ProviderState) {
         self.provider = provider
         state = initial
         observation = Task { [weak self, provider] in
             for await state in await provider.updates() {
-                if self?.state != state { self?.commandError = nil }
-                self?.state = state
+                guard let self else { return }
+                let previousTrack = self.state.snapshot?.identity
+                if self.state != state { self.commandError = nil }
+                self.state = state
+                let track = state.snapshot?.identity
+                if track != previousTrack { self.onTrackChange?(track) }
             }
         }
     }

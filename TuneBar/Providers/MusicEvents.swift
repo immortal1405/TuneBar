@@ -57,6 +57,7 @@ protocol MusicEvents: Sendable {
     func requestConsent(for session: MusicSession) async throws
     func read(_ session: MusicSession) async throws -> MediaSnapshot?
     func send(_ command: MediaCommand, track: TrackIdentity, session: MusicSession) async throws
+    func artwork(for track: TrackIdentity, session: MusicSession) async throws -> Data?
 }
 
 final class NativeMusicEvents: MusicEvents, Sendable {
@@ -75,6 +76,10 @@ final class NativeMusicEvents: MusicEvents, Sendable {
 
     func read(_ session: MusicSession) async throws -> MediaSnapshot? {
         try await onQueue { try Transaction(session: session).snapshot() }
+    }
+
+    func artwork(for track: TrackIdentity, session: MusicSession) async throws -> Data? {
+        try await onQueue { try Transaction(session: session).artwork(for: track) }
     }
 
     func send(_ command: MediaCommand, track: TrackIdentity, session: MusicSession) async throws {
@@ -105,6 +110,7 @@ private struct Transaction {
         case album = 0x70416c62          // pAlb
         case duration = 0x70447572       // pDur
         case persistentID = 0x70504953   // pPIS
+        case rawArtwork = 0x70526177     // pRaw
     }
 
     private let session: MusicSession
@@ -122,7 +128,7 @@ private struct Transaction {
         let artist = try field(.artist, of: track)?.stringValue
         let album = try field(.album, of: track)?.stringValue
         let duration = try number(.duration, of: track)
-        let persistentID = try field(.persistentID, of: track)?.stringValue
+        let identity = try identity(of: track)
         let playback = try playbackState()
         let position = try number(.position)
         let sampledAt = ContinuousClock.now
@@ -130,15 +136,8 @@ private struct Transaction {
             throw MusicEventError.trackChanged
         }
 
-        let itemKey: String
-        if let persistentID, !persistentID.isEmpty, persistentID.contains(where: { $0 != "0" }) {
-            itemKey = "music:\(persistentID)"
-        } else {
-            itemKey = "specifier:\(track.data.base64EncodedString())"
-        }
-
         return MediaSnapshot(
-            identity: TrackIdentity(sessionGeneration: session.generation, itemKey: itemKey),
+            identity: identity,
             title: title ?? "Unknown track", artist: artist, album: album,
             durationSeconds: duration, positionSeconds: position, sampledAt: sampledAt, playback: playback,
             capabilities: MediaCapabilities(
@@ -146,6 +145,36 @@ private struct Transaction {
                 canSeek: duration != nil && position != nil
             )
         )
+    }
+
+    func artwork(for expectedTrack: TrackIdentity) throws -> Data? {
+        guard let track = try currentTrack(), try identity(of: track) == expectedTrack else {
+            throw MusicEventError.trackChanged
+        }
+        let artwork = try objectSpecifier(
+            desiredClass: 0x63417274, // cArt
+            keyForm: DescType(formAbsolutePosition),
+            keyData: NSAppleEventDescriptor(int32: 1),
+            container: track
+        )
+        guard let raw = try field(.rawArtwork, of: artwork) else { return nil }
+        let byteCount = AEGetDescDataSize(raw.aeDesc)
+        guard byteCount > 0, byteCount <= ArtworkDecoder.maximumBytes else { return nil }
+        guard let after = try currentTrack(), track.data == after.data else {
+            throw MusicEventError.trackChanged
+        }
+        return raw.data
+    }
+
+    private func identity(of track: NSAppleEventDescriptor) throws -> TrackIdentity {
+        let itemKey: String
+        let persistentID = try field(.persistentID, of: track)?.stringValue
+        if let persistentID, !persistentID.isEmpty, persistentID.contains(where: { $0 != "0" }) {
+            itemKey = "music:\(persistentID)"
+        } else {
+            itemKey = "specifier:\(track.data.base64EncodedString())"
+        }
+        return TrackIdentity(sessionGeneration: session.generation, itemKey: itemKey)
     }
 
     func send(_ command: MediaCommand, snapshot: MediaSnapshot) throws {
@@ -214,11 +243,22 @@ private struct Transaction {
     }
 
     private func property(_ name: Property, of container: NSAppleEventDescriptor? = nil) throws -> NSAppleEventDescriptor {
+        try objectSpecifier(
+            desiredClass: DescType(cProperty),
+            keyForm: DescType(formPropertyID),
+            keyData: NSAppleEventDescriptor(typeCode: name.rawValue),
+            container: container ?? NSAppleEventDescriptor.null()
+        )
+    }
+
+    private func objectSpecifier(
+        desiredClass: DescType, keyForm: DescType, keyData: NSAppleEventDescriptor, container: NSAppleEventDescriptor
+    ) throws -> NSAppleEventDescriptor {
         let record = NSAppleEventDescriptor.record()
-        record.setDescriptor(NSAppleEventDescriptor(typeCode: DescType(cProperty)), forKeyword: AEKeyword(keyAEDesiredClass))
-        record.setDescriptor(NSAppleEventDescriptor(enumCode: DescType(formPropertyID)), forKeyword: AEKeyword(keyAEKeyForm))
-        record.setDescriptor(NSAppleEventDescriptor(typeCode: name.rawValue), forKeyword: AEKeyword(keyAEKeyData))
-        record.setDescriptor(container ?? NSAppleEventDescriptor.null(), forKeyword: AEKeyword(keyAEContainer))
+        record.setDescriptor(NSAppleEventDescriptor(typeCode: desiredClass), forKeyword: AEKeyword(keyAEDesiredClass))
+        record.setDescriptor(NSAppleEventDescriptor(enumCode: keyForm), forKeyword: AEKeyword(keyAEKeyForm))
+        record.setDescriptor(keyData, forKeyword: AEKeyword(keyAEKeyData))
+        record.setDescriptor(container, forKeyword: AEKeyword(keyAEContainer))
         // The four-field record above is a standard Apple Event object specifier.
         guard let specifier = record.coerce(toDescriptorType: DescType(typeObjectSpecifier)) else {
             throw MusicEventError.malformedReply

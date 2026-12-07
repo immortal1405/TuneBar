@@ -7,8 +7,11 @@ struct PlayerView: View {
     let quit: () -> Void
     var isPreview = true
     var retry: (() -> Void)?
+    var artworkStore: ArtworkStore?
+    var isNotch = false
 
     var body: some View {
+        let size = isNotch ? NotchPlacement.panelSize : PlayerPlacement.clickSize
         VStack(alignment: .leading, spacing: 12) {
             if let track = store.state.snapshot {
                 trackView(track)
@@ -16,6 +19,24 @@ struct PlayerView: View {
                 idleView
             }
 
+            if !isNotch {
+                clickFooter
+            }
+        }
+        .padding(isNotch ? 12 : 14)
+        .frame(width: size.width, height: size.height)
+        .background {
+            if !isNotch, let tint = artworkStore?.current?.averageColor {
+                LinearGradient(
+                    colors: [Color(red: tint.red, green: tint.green, blue: tint.blue).opacity(0.38), .clear],
+                    startPoint: .topLeading, endPoint: .bottomTrailing
+                )
+            }
+        }
+    }
+
+    private var clickFooter: some View {
+        VStack(alignment: .leading, spacing: 12) {
             if let error = store.commandError {
                 Text(error)
                     .font(.caption)
@@ -41,8 +62,6 @@ struct PlayerView: View {
             }
             .buttonStyle(.borderless)
         }
-        .padding(14)
-        .frame(width: 330)
     }
 
     private var idleView: some View {
@@ -65,14 +84,7 @@ struct PlayerView: View {
 
     private func trackView(_ track: MediaSnapshot) -> some View {
         HStack(spacing: 12) {
-            RoundedRectangle(cornerRadius: 10)
-                .fill(.quaternary)
-                .frame(width: 82, height: 82)
-                .overlay {
-                    Image(systemName: "music.note")
-                        .font(.title)
-                        .foregroundStyle(.secondary)
-                }
+            artwork
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 5) {
@@ -115,6 +127,24 @@ struct PlayerView: View {
         .accessibilityLabel(isPreview ? "Preview track" : "Current track")
     }
 
+    private var artwork: some View {
+        let size: CGFloat = isNotch ? 86 : 92
+        return ZStack {
+            Rectangle().fill(.quaternary)
+            if let image = artworkStore?.current?.image {
+                Image(decorative: image, scale: 1)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Image(systemName: "music.note")
+                    .font(.title)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: 10))
+    }
+
     private func timeline(_ track: MediaSnapshot, at time: ContinuousClock.Instant) -> some View {
         let anchor = TimelineAnchor(snapshot: track)
         let elapsed = anchor.elapsed(at: time)
@@ -122,10 +152,12 @@ struct PlayerView: View {
         return VStack(spacing: 3) {
             HStack {
                 Text(Self.timeLabel(elapsed))
+                    .frame(minWidth: 42, alignment: .leading)
                     .accessibilityLabel("Elapsed, \(Self.timeLabel(elapsed))")
                 Spacer()
                 if let remaining {
                     Text("−\(Self.timeLabel(remaining))")
+                        .frame(minWidth: 42, alignment: .trailing)
                         .accessibilityLabel("Remaining, \(Self.timeLabel(remaining))")
                 }
             }
@@ -140,10 +172,14 @@ struct PlayerView: View {
     }
 
     private func control(_ title: String, symbol: String, _ command: MediaCommand, enabled: Bool) -> some View {
-        Button(title, systemImage: symbol) {
+        Button {
             Task { await store.send(command) }
+        } label: {
+            Label(title, systemImage: symbol)
+                .labelStyle(.iconOnly)
+                .frame(width: 28, height: 24)
+                .contentShape(Rectangle())
         }
-        .labelStyle(.iconOnly)
         .help(title)
         .disabled(!enabled)
     }

@@ -4,7 +4,7 @@ TuneBar is a planned native macOS menu bar controller for Apple's Music app. The
 
 ## Project status
 
-TuneBar runs as a native menu bar app and reads playback from the installed Music.app. With Music open, click TuneBar's music-note icon and choose **Connect to Music** if prompted. After allowing Automation, the player displays the current track and offers previous, play/pause, and next controls.
+TuneBar runs as a native menu bar app and reads playback from the installed Music.app. With Music open, click TuneBar's music-note icon and choose **Connect to Music** if prompted. After allowing Automation, the status item uses album artwork when available. Click it for the full player, or hover just beneath a display notch for the compact player. Both players offer previous, play/pause, and next controls. You can turn notch hover off in TuneBar Settings.
 
 Open `TuneBar.xcodeproj` in Xcode and run the shared **TuneBar** scheme on My Mac, or build and test from the command line:
 

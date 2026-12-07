@@ -105,6 +105,24 @@ struct PlaybackTests {
         }
     }
 
+    @Test @MainActor
+    func trackRendersInBothPlayerLayouts() throws {
+        let previews = try fixtures()
+        let playing = try #require(previews.first { $0.id == "playing" })
+        let provider = MockMediaProvider(scenarios: previews, initial: playing.state)
+        let store = MediaStore(provider: provider, initial: playing.state)
+        defer { store.stopObserving() }
+        let click = PlayerView(store: store, openSettings: {}, quit: {})
+        let notch = PlayerView(store: store, openSettings: {}, quit: {}, isNotch: true)
+
+        let light = try #require(ImageRenderer(content: click.environment(\.colorScheme, .light)).nsImage)
+        let dark = try #require(ImageRenderer(content: click.environment(\.colorScheme, .dark)).nsImage)
+        let hover = try #require(ImageRenderer(content: notch.environment(\.colorScheme, .dark)).nsImage)
+        #expect(light.size == CGSize(width: 330, height: 190))
+        #expect(dark.size == light.size)
+        #expect(hover.size == NotchPlacement.panelSize)
+    }
+
     private func fixtures() throws -> [MockScenario] {
         let url = try #require(Bundle.main.url(forResource: "music-provider-states", withExtension: "json"))
         return try MockScenario.load(from: url, sampledAt: sampleTime)
