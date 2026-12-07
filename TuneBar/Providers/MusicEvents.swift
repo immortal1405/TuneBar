@@ -27,6 +27,7 @@ struct MusicSession: Equatable, Sendable {
 
 enum MusicEventError: LocalizedError, Equatable {
     case processGone, consentNeeded, permissionDenied, timedOut, trackChanged, unsupported, malformedReply
+    case settingUnconfirmed
     case appleEvent(OSStatus)
 
     init(status: OSStatus) {
@@ -48,6 +49,7 @@ enum MusicEventError: LocalizedError, Equatable {
         case .trackChanged: "The active track changed."
         case .unsupported: "This action is unavailable for the active track."
         case .malformedReply: "Music returned an unexpected response."
+        case .settingUnconfirmed: "Music didn’t confirm the change."
         case .appleEvent(let code): "Music could not complete the request (\(code))."
         }
     }
@@ -110,6 +112,10 @@ private struct Transaction {
         case duration = 0x70447572       // pDur
         case persistentID = 0x70504953   // pPIS
         case rawArtwork = 0x70526177     // pRaw
+        case pictureArtwork = 0x70504354 // pPCT
+        case currentPlaylist = 0x70506c61 // pPla
+        case objectClass = 0x70636c73    // pcls
+        case playlistKind = 0x7053704b   // pSpK
         case shuffle = 0x70536845        // pShE
         case repeatMode = 0x70527074     // pRpt
         case favorite = 0x704c6f76       // pLov
@@ -141,7 +147,7 @@ private struct Transaction {
         let position = try number(.position)
         let sampledAt = ContinuousClock.now
         let options = MusicOptions(
-            shuffle: (try? field(.shuffle)?.coerce(toDescriptorType: DescType(typeBoolean)))?.booleanValue,
+            shuffle: shuffleState(),
             repeatMode: (try? field(.repeatMode)).flatMap { Self.repeatMode(for: $0.enumCodeValue) },
             favorite: (try? field(.favorite, of: track)?.coerce(toDescriptorType: DescType(typeBoolean)))?.booleanValue
         )
@@ -171,13 +177,25 @@ private struct Transaction {
             keyData: NSAppleEventDescriptor(int32: 1),
             container: track
         )
-        guard let raw = try field(.rawArtwork, of: artwork) else { return nil }
-        let byteCount = AEGetDescDataSize(raw.aeDesc)
-        guard byteCount > 0, byteCount <= ArtworkDecoder.maximumBytes else { return nil }
-        guard let after = try currentTrack(), track.data == after.data else {
-            throw MusicEventError.trackChanged
+        for property in [Property.rawArtwork, .pictureArtwork] {
+            guard let descriptor = try? field(property, of: artwork) else { continue }
+            let byteCount = AEGetDescDataSize(descriptor.aeDesc)
+            guard byteCount > 0, byteCount <= ArtworkDecoder.maximumBytes else { continue }
+            let data = descriptor.data
+            guard ArtworkDecoder.canRead(data) else { continue }
+            guard let after = try currentTrack(), track.data == after.data else {
+                throw MusicEventError.trackChanged
+            }
+            return data
         }
-        return raw.data
+        return nil
+    }
+
+    private func shuffleState() -> Bool? {
+        guard let playlist = try? field(.currentPlaylist),
+              (try? field(.objectClass, of: playlist)?.typeCodeValue) == 0x63557350, // cUsP
+              (try? field(.playlistKind, of: playlist)?.enumCodeValue) == 0x6b4e6f6e else { return nil } // kNon
+        return (try? field(.shuffle)?.coerce(toDescriptorType: DescType(typeBoolean)))?.booleanValue
     }
 
     private func identity(of track: NSAppleEventDescriptor) throws -> TrackIdentity {

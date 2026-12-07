@@ -7,6 +7,7 @@ struct PlayerView: View {
     var artworkStore: ArtworkStore?
     var isNotch = false
     var openOutputMenu: (() -> Void)?
+    var outputPicker: OutputPickerState?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -18,7 +19,7 @@ struct PlayerView: View {
                 idleView
             }
         }
-        .padding(isNotch ? 12 : 10)
+        .padding(isNotch ? 12 : 12)
         .frame(width: size.width, height: size.height, alignment: .leading)
         .foregroundStyle(.white)
         .background {
@@ -44,7 +45,7 @@ struct PlayerView: View {
     }
 
     private var background: some View {
-        let tint = artworkStore?.current?.averageColor
+        let tint = artworkStore?.tint
         let color = Color(red: tint?.red ?? 0.48, green: tint?.green ?? 0.28, blue: tint?.blue ?? 0.24)
         return LinearGradient(
             colors: [Color(red: 0.17, green: 0.125, blue: 0.13), Color(red: 0.09, green: 0.066, blue: 0.073)],
@@ -54,6 +55,7 @@ struct PlayerView: View {
             LinearGradient(colors: [color.opacity(0.46), color.opacity(0.10)],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.4), value: tint)
     }
 
     private var idleView: some View {
@@ -81,7 +83,7 @@ struct PlayerView: View {
             artwork
                 .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: isNotch ? 6 : 7) {
                 header(track)
 
                 if track.playback == .playing {
@@ -113,13 +115,15 @@ struct PlayerView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .id(track.identity)
+            .transition(.opacity)
 
             if !isNotch, let favorite = track.options.favorite {
                 control(favorite ? "Remove Favorite" : "Favorite", symbol: favorite ? "heart.fill" : "heart",
-                        .setFavorite(!favorite), tint: favorite ? .pink : .white.opacity(0.84))
-                    .frame(width: 25)
+                        .setFavorite(!favorite), tint: favorite ? .pink : .white.opacity(0.84), active: favorite)
             }
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: track.identity)
     }
 
     private var artwork: some View {
@@ -130,6 +134,8 @@ struct PlayerView: View {
                 Image(decorative: image, scale: 1)
                     .resizable()
                     .scaledToFill()
+                    .id(artworkStore?.displayedTrack)
+                    .transition(.opacity)
             } else {
                 Image(systemName: "music.note")
                     .font(.title)
@@ -138,6 +144,7 @@ struct PlayerView: View {
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: isNotch ? 10 : 12))
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: artworkStore?.displayedTrack)
     }
 
     private func timeline(_ track: MediaSnapshot, at time: ContinuousClock.Instant) -> some View {
@@ -177,23 +184,27 @@ struct PlayerView: View {
         let primary = Color.white.opacity(0.94)
         let secondary = Color.white.opacity(0.68)
         let playing = track.playback == .playing
-        return HStack(spacing: 2) {
+        return HStack(spacing: isNotch ? 10 : 4) {
             if let openOutputMenu {
-                symbolButton("AirPlay", symbol: "airplay.audio", tint: secondary, size: 13, action: openOutputMenu)
+                symbolButton("Audio Output", symbol: "airplay.audio", tint: secondary, size: 13,
+                             active: outputPicker?.isPresented == true, action: openOutputMenu)
             }
             if !isNotch, let shuffle = track.options.shuffle {
                 control(shuffle ? "Turn Shuffle Off" : "Turn Shuffle On", symbol: "shuffle",
-                        .setShuffle(!shuffle), tint: shuffle ? .orange : secondary)
+                        .setShuffle(!shuffle), tint: shuffle ? .orange : secondary, active: shuffle)
+                    .transition(.opacity.combined(with: .scale(scale: 0.8)))
             }
+            Spacer(minLength: 0)
             control("Previous Track", symbol: "backward.fill", .previous, enabled: track.capabilities.canPrevious,
                     tint: primary, size: 15)
             control(
                 playing ? "Pause" : "Play", symbol: playing ? "pause.fill" : "play.fill",
                 playing ? .pause : .play, enabled: playing ? track.capabilities.canPause : track.capabilities.canPlay,
-                tint: primary, size: 18
+                tint: primary, size: 18, prominent: true
             )
             control("Next Track", symbol: "forward.fill", .next, enabled: track.capabilities.canNext,
                     tint: primary, size: 15)
+            Spacer(minLength: 0)
             if !isNotch, let repeatMode = track.options.repeatMode {
                 let label = switch repeatMode {
                 case .off: "Loop Off"
@@ -201,15 +212,17 @@ struct PlayerView: View {
                 case .one: "Loop One"
                 }
                 control(label, symbol: repeatMode == .one ? "repeat.1" : "repeat", .setRepeat(repeatMode.next),
-                        tint: repeatMode == .off ? secondary : .orange)
+                        tint: repeatMode == .off ? secondary : .orange, active: repeatMode != .off)
             }
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: track.options.shuffle != nil)
     }
 
     private func control(
-        _ title: String, symbol: String, _ command: MediaCommand, enabled: Bool = true, tint: Color, size: CGFloat = 12
+        _ title: String, symbol: String, _ command: MediaCommand, enabled: Bool = true,
+        tint: Color, size: CGFloat = 12, active: Bool = false, prominent: Bool = false
     ) -> some View {
-        symbolButton(title, symbol: symbol, tint: tint, size: size) {
+        symbolButton(title, symbol: symbol, tint: tint, size: size, active: active, prominent: prominent) {
             Task { await store.send(command) }
         }
         .disabled(!enabled)
@@ -217,7 +230,8 @@ struct PlayerView: View {
     }
 
     private func symbolButton(
-        _ title: String, symbol: String, tint: Color, size: CGFloat = 12, action: @escaping () -> Void
+        _ title: String, symbol: String, tint: Color, size: CGFloat = 12,
+        active: Bool = false, prominent: Bool = false, action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
             Image(systemName: symbol)
@@ -225,9 +239,15 @@ struct PlayerView: View {
                 .foregroundStyle(tint)
                 .contentTransition(reduceMotion ? .identity : .symbolEffect)
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: symbol)
-                .frame(maxWidth: .infinity)
-                .frame(height: 24)
-                .contentShape(Rectangle())
+                .frame(width: prominent ? 34 : 27, height: prominent ? 34 : 27)
+                .background {
+                    Circle().fill(active ? tint.opacity(0.24) : .white.opacity(prominent ? 0.13 : 0.04))
+                }
+                .overlay {
+                    Circle().strokeBorder(tint.opacity(active ? 0.36 : 0), lineWidth: 1)
+                }
+                .contentShape(Circle())
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: active)
         }
         .buttonStyle(PlayerPressStyle())
         .accessibilityLabel(title)
@@ -249,7 +269,7 @@ private struct PlayerPressStyle: ButtonStyle {
         configuration.label
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.90 : 1)
             .background {
-                RoundedRectangle(cornerRadius: 6)
+                Circle()
                     .fill(.white.opacity(configuration.isPressed ? 0.14 : 0))
             }
             .animation(reduceMotion ? nil : .easeOut(duration: configuration.isPressed ? 0.07 : 0.15),

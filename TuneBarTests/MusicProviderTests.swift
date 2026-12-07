@@ -73,6 +73,41 @@ struct MusicProviderTests {
         }
     }
 
+    @Test @MainActor
+    func nextKeepsTheCardVisibleThroughInconsistentAndEmptySamples() async throws {
+        let events = ControlledMusicEvents()
+        let provider = MusicMediaProvider(events: events)
+        defer { provider.stopMonitoring() }
+        var updates = provider.updates().makeAsyncIterator()
+        provider.setProcess(MusicProcess(pid: 104, launchedAt: nil))
+        let previous = try #require(await nextTrack(from: &updates))
+
+        try await provider.send(.next, expectedTrack: previous.identity)
+        let next = try #require(await updates.next()?.snapshot)
+        #expect(next.identity != previous.identity)
+        #expect(await events.readCount == 4)
+    }
+
+    @Test @MainActor
+    func artworkRecoversWhenMusicInitiallyReturnsNoCover() async throws {
+        let png = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII="))
+        let events = ControlledMusicEvents(delayedArtwork: png)
+        let provider = MusicMediaProvider(events: events)
+        defer { provider.stopMonitoring() }
+        var updates = provider.updates().makeAsyncIterator()
+        provider.setProcess(MusicProcess(pid: 105, launchedAt: nil))
+        let track = try #require(await nextTrack(from: &updates))
+        let artwork = ArtworkStore(provider: provider)
+        let (ready, continuation) = AsyncStream.makeStream(of: Bool.self)
+        artwork.onChange = { if $0 != nil { continuation.yield(true) } }
+
+        artwork.update(to: track.identity)
+        var covers = ready.makeAsyncIterator()
+        #expect(await covers.next() == true)
+        #expect(artwork.displayedTrack == track.identity)
+        #expect(await events.artworkReads == 2)
+    }
+
     private func nextTrack(from updates: inout AsyncStream<ProviderState>.Iterator) async -> MediaSnapshot? {
         while let state = await updates.next() {
             if let snapshot = state.snapshot { return snapshot }
@@ -85,17 +120,22 @@ private actor ControlledMusicEvents: MusicEvents {
     private var readError: MusicEventError?
     private let authorizationError: MusicEventError?
     private let holdFirstRead: Bool
+    private let delayedArtwork: Data?
     private var pendingRead: CheckedContinuation<Void, Never>?
     private let startedContinuation: AsyncStream<MusicSession>.Continuation
     let started: AsyncStream<MusicSession>
     private var playback: PlaybackState = .playing
+    private var nextTransition: Int?
     private(set) var readCount = 0
     private(set) var authorizationCount = 0
+    private(set) var artworkReads = 0
 
-    init(readError: MusicEventError? = nil, authorizationError: MusicEventError? = nil, holdFirstRead: Bool = false) {
+    init(readError: MusicEventError? = nil, authorizationError: MusicEventError? = nil,
+         holdFirstRead: Bool = false, delayedArtwork: Data? = nil) {
         self.readError = readError
         self.authorizationError = authorizationError
         self.holdFirstRead = holdFirstRead
+        self.delayedArtwork = delayedArtwork
         (started, startedContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
     }
 
@@ -111,8 +151,16 @@ private actor ControlledMusicEvents: MusicEvents {
             await withCheckedContinuation { pendingRead = $0 }
         }
         if let readError { throw readError }
+        if nextTransition == 0 {
+            nextTransition = 1
+            throw MusicEventError.trackChanged
+        }
+        if nextTransition == 1 {
+            nextTransition = 2
+            return nil
+        }
         return MediaSnapshot(
-            identity: TrackIdentity(sessionGeneration: session.generation, itemKey: "pid:\(session.process.pid)"),
+            identity: TrackIdentity(sessionGeneration: session.generation, itemKey: "pid:\(session.process.pid)\(nextTransition == 2 ? ":next" : "")"),
             title: "Example", artist: nil, album: nil, durationSeconds: 180,
             positionSeconds: 10, sampledAt: .now, playback: playback,
             capabilities: MediaCapabilities(canPlay: true, canPause: true, canNext: true, canPrevious: true, canSeek: true)
@@ -121,9 +169,13 @@ private actor ControlledMusicEvents: MusicEvents {
 
     func send(_ command: MediaCommand, track: TrackIdentity, session: MusicSession) {
         if case .pause = command { playback = .paused }
+        if case .next = command { nextTransition = 0 }
     }
 
-    func artwork(for track: TrackIdentity, session: MusicSession) -> Data? { nil }
+    func artwork(for track: TrackIdentity, session: MusicSession) -> Data? {
+        artworkReads += 1
+        return artworkReads > 1 ? delayedArtwork : nil
+    }
     func outputs(_ session: MusicSession) -> [MusicOutput] { [] }
 
     func setReadError(_ error: MusicEventError?) { readError = error }

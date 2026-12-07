@@ -49,7 +49,7 @@ final class MediaStore {
             }
         } catch {
             commandError = error.localizedDescription
-            if expectedTrack != nil { actionFeedback = error.localizedDescription }
+            actionFeedback = error.localizedDescription
         }
     }
 

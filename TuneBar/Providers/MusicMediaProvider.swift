@@ -20,6 +20,7 @@ final class MusicMediaProvider: MediaProvider {
     private var refreshPending = false
     private var isExpanded = false
     private var failures = 0
+    private var emptyReads = 0
 
     init(events: any MusicEvents = NativeMusicEvents()) {
         self.events = events
@@ -91,6 +92,7 @@ final class MusicMediaProvider: MediaProvider {
         generation += 1
         session = process.map { MusicSession(process: $0, generation: generation) }
         failures = 0
+        emptyReads = 0
         refreshPending = false
         publish(process == nil ? .closed : .connecting)
         scheduleRefresh(after: .zero)
@@ -153,6 +155,20 @@ final class MusicMediaProvider: MediaProvider {
         }
         do {
             try await events.send(command, track: expectedTrack, session: session)
+            if let matches = confirmation(for: command) {
+                for delay in [Duration.zero, .milliseconds(175)] {
+                    try await Task.sleep(for: delay)
+                    let snapshot = try await events.read(session)
+                    guard self.session == session else { throw MusicEventError.trackChanged }
+                    guard let snapshot else { continue }
+                    guard snapshot.identity == expectedTrack else { throw MusicEventError.trackChanged }
+                    if matches(snapshot.options) {
+                        publish(.ready(snapshot))
+                        return
+                    }
+                }
+                throw MusicEventError.settingUnconfirmed
+            }
         } catch {
             guard self.session == session else { throw MusicEventError.trackChanged }
             if let error = error as? MusicEventError {
@@ -162,6 +178,15 @@ final class MusicMediaProvider: MediaProvider {
                 }
             }
             throw error
+        }
+    }
+
+    private func confirmation(for command: MediaCommand) -> ((MusicOptions) -> Bool)? {
+        switch command {
+        case .setFavorite(let value): { $0.favorite == value }
+        case .setShuffle(let value): { $0.shuffle == value }
+        case .setRepeat(let mode): { $0.repeatMode == mode }
+        default: nil
         }
     }
 
@@ -202,20 +227,29 @@ final class MusicMediaProvider: MediaProvider {
                 self.scheduleRefresh(after: .zero)
                 return
             }
+            var retrySoon = false
             switch result {
             case .success(let snapshot):
                 self.failures = 0
-                self.publish(snapshot.map(ProviderState.ready) ?? .noTrack)
+                if snapshot == nil, self.state.snapshot != nil, self.emptyReads == 0 {
+                    self.emptyReads += 1
+                    retrySoon = true
+                } else {
+                    self.emptyReads = 0
+                    self.publish(snapshot.map(ProviderState.ready) ?? .noTrack)
+                }
             case .failure(let error):
+                self.emptyReads = 0
                 self.accept(error)
+                retrySoon = (error as? MusicEventError) == .trackChanged && self.failures < 3
             }
-            let delay = pending && self.failures == 0 ? .milliseconds(175) : self.refreshInterval
+            let delay = retrySoon || (pending && self.failures == 0) ? .milliseconds(175) : self.refreshInterval
             if !self.commandInFlight { self.scheduleRefresh(after: delay) }
         }
     }
 
     private var refreshInterval: Duration {
-        if state == .connecting && failures == 1 { return .milliseconds(175) }
+        if failures == 1 && state.snapshot != nil { return .milliseconds(175) }
         if failures > 0 { return .seconds(3 * (1 << min(failures - 1, 3))) }
         if state.snapshot?.playback == .playing { return isExpanded ? .milliseconds(1_500) : .seconds(3) }
         return isExpanded ? .seconds(3) : .seconds(5)
@@ -231,9 +265,9 @@ final class MusicMediaProvider: MediaProvider {
         case .permissionDenied:
             publish(.permissionRequired)
         case .trackChanged:
-            // A change mid-read invalidated the result. Clear the old track while resampling.
+            // Skip an inconsistent sample without replacing the visible card during a track change.
             failures = min(failures + 1, 4)
-            publish(.connecting)
+            if failures >= 3 { publish(.unavailable("Music is changing tracks.")) }
         default:
             failures = min(failures + 1, 4)
             publish(.unavailable(error.localizedDescription))

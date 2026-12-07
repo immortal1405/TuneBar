@@ -5,6 +5,8 @@ import Observation
 @Observable
 final class ArtworkStore {
     private(set) var current: TrackArtwork?
+    private(set) var tint: TrackArtwork.RGB?
+    private(set) var displayedTrack: TrackIdentity?
     var onChange: ((TrackArtwork?) -> Void)?
 
     private let provider: MusicMediaProvider
@@ -24,26 +26,34 @@ final class ArtworkStore {
         task?.cancel()
         task = nil
         setCurrent(nil)
-        guard let track else { return }
+        guard let track else {
+            tint = nil
+            return
+        }
         let key = "\(track.sessionGeneration):\(track.itemKey)" as NSString
         if let entry = cache.object(forKey: key) {
             setCurrent(entry.artwork)
             return
         }
         task = Task { [weak self, provider] in
-            guard !Task.isCancelled,
-                  let data = try? await provider.artwork(for: track),
-                  !Task.isCancelled else { return }
-            let artwork = await Task.detached(priority: .utility) { ArtworkDecoder.decode(data) }.value
-            guard let self, !Task.isCancelled, self.track == track, let artwork else { return }
-            let cost = artwork.image.bytesPerRow * artwork.image.height
-            self.cache.setObject(CacheEntry(artwork), forKey: key, cost: cost)
-            self.setCurrent(artwork)
+            for delay in [Duration.zero, .milliseconds(300), .milliseconds(900), .seconds(2), .seconds(4)] {
+                do { try await Task.sleep(for: delay) } catch { return }
+                guard let data = try? await provider.artwork(for: track), !Task.isCancelled else { continue }
+                let artwork = await Task.detached(priority: .utility) { ArtworkDecoder.decode(data) }.value
+                guard let self, !Task.isCancelled, self.track == track else { return }
+                guard let artwork else { continue }
+                let cost = artwork.image.bytesPerRow * artwork.image.height
+                self.cache.setObject(CacheEntry(artwork), forKey: key, cost: cost)
+                self.setCurrent(artwork)
+                return
+            }
         }
     }
 
     private func setCurrent(_ artwork: TrackArtwork?) {
         current = artwork
+        displayedTrack = artwork == nil ? nil : track
+        if let artwork { tint = artwork.averageColor }
         onChange?(artwork)
     }
 

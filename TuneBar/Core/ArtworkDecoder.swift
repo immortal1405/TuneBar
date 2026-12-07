@@ -6,7 +6,7 @@ struct TrackArtwork: Sendable {
     let image: CGImage
     let averageColor: RGB?
 
-    struct RGB: Sendable {
+    struct RGB: Equatable, Sendable {
         let red: Double
         let green: Double
         let blue: Double
@@ -14,8 +14,13 @@ struct TrackArtwork: Sendable {
 }
 
 enum ArtworkDecoder {
-    static let maximumBytes = 4 * 1_024 * 1_024
+    static let maximumBytes = 12 * 1_024 * 1_024
     static let thumbnailPixels = 288
+
+    static func canRead(_ data: Data) -> Bool {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
+        return CGImageSourceGetType(source) != nil
+    }
 
     static func decode(_ data: Data) -> TrackArtwork? {
         guard !data.isEmpty, data.count <= maximumBytes,

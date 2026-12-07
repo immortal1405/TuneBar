@@ -41,12 +41,15 @@ struct PlayerPlacementTests {
         #expect(waveform.isHidden)
     }
 
-    @Test
-    func outputMenuOpensBelowThePlayerForMouseAndKeyboardActivation() {
+    @Test @MainActor
+    func expandingThePlayerForAudioOutputKeepsTheStatusAnchor() {
         let panel = CGRect(x: 1200, y: 938, width: 356, height: 136)
-        let click = CGPoint(x: 1346, y: 967)
-        #expect(PlayerPlacement.outputMenuOrigin(in: panel, activationPoint: click) == CGPoint(x: 1346, y: 930))
-        #expect(PlayerPlacement.outputMenuOrigin(in: panel, activationPoint: .zero) == CGPoint(x: 1212, y: 930))
+        let height = panel.height + OutputPickerView.height + OutputPickerView.spacing
+        let expanded = PlayerPlacement.resizing(panel, toHeight: height)
+        #expect(expanded.minX == panel.minX)
+        #expect(expanded.maxY == panel.maxY)
+        #expect(expanded.height == height)
+        #expect(PlayerPlacement.resizing(expanded, toHeight: panel.height) == panel)
     }
 
     @Test @MainActor
