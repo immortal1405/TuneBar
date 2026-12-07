@@ -173,8 +173,12 @@ struct PlayerView: View {
         let size: CGFloat = isNotch ? 86 : 140
         let shape = RoundedRectangle(cornerRadius: isNotch ? 10 : 13)
         return ZStack {
-            shape.fill(.ultraThinMaterial)
-                .environment(\.colorScheme, .dark)
+            if isNotch {
+                shape.fill(Color(white: 0.09))
+            } else {
+                shape.fill(.ultraThinMaterial)
+                    .environment(\.colorScheme, .dark)
+            }
             LinearGradient(colors: [.white.opacity(0.15), .clear, .black.opacity(0.35)],
                            startPoint: .topLeading, endPoint: .bottomTrailing)
             if let image = artworkStore?.current?.image {
@@ -201,6 +205,7 @@ struct PlayerView: View {
     private func timeline(_ track: MediaSnapshot, at time: ContinuousClock.Instant) -> some View {
         let anchor = TimelineAnchor(snapshot: track)
         let preview = seekTrack == track.identity ? seekPreview : nil
+        let loading = preview == nil && (anchor.isWaitingForPosition || store.startingPlayback == track.identity)
         let elapsed = preview ?? anchor.elapsed(at: time)
         let remaining = preview.flatMap { seconds in track.durationSeconds.map { max(0, $0 - seconds) } }
             ?? anchor.remaining(at: time)
@@ -220,12 +225,25 @@ struct PlayerView: View {
             .font(.system(size: 10, weight: .regular).monospacedDigit())
             .foregroundStyle(.white.opacity(0.72))
 
-            if let elapsed, let duration = track.durationSeconds {
-                let progress = elapsed / duration
+            if loading {
+                timelineRail(highlighted: false)
+                    .overlay { PlaybackLoadingSweep(reduceMotion: reduceMotion).frame(height: 5) }
+                    .frame(height: isNotch ? 12 : 16)
+                    .accessibilityLabel("Loading playback")
+            } else if let elapsed, let duration = track.durationSeconds {
+                let progress = min(1, max(0, elapsed / duration))
                 progressBar(progress, duration: duration, track: track)
                     .id(track.identity)
             }
         }
+    }
+
+    private func timelineRail(highlighted: Bool) -> some View {
+        Capsule()
+            .fill(LinearGradient(colors: [.white.opacity(0.08), .white.opacity(0.17)],
+                                 startPoint: .top, endPoint: .bottom))
+            .overlay { Capsule().strokeBorder(.white.opacity(highlighted ? 0.16 : 0.10), lineWidth: 0.5) }
+            .frame(height: highlighted ? 6 : 5)
     }
 
     private func progressBar(_ progress: Double, duration: Double, track: MediaSnapshot) -> some View {
@@ -233,17 +251,20 @@ struct PlayerView: View {
             let accent = PlayerArtworkPalette(tint: artworkStore?.tint).accent
             let width = geometry.size.width
             let thumb = seekHovered || seekPreview != nil
+            let railHeight: CGFloat = thumb ? 6 : 5
+            let thumbSize: CGFloat = 9
             ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(0.22))
-                    .frame(height: 3)
-                Capsule().fill(accent)
-                    .frame(width: width * progress, height: 3)
-                    .shadow(color: accent.opacity(0.4), radius: 2)
+                timelineRail(highlighted: thumb)
+                Capsule().fill(LinearGradient(colors: [accent.opacity(0.50), accent],
+                                               startPoint: .leading, endPoint: .trailing))
+                    .overlay { Capsule().strokeBorder(.white.opacity(0.19), lineWidth: 0.5) }
+                    .frame(width: width * progress, height: railHeight)
                     .animation(reduceMotion || seekPreview != nil ? nil : .linear(duration: 0.2), value: progress)
                 if track.canSeek && thumb {
-                    Circle().fill(accent)
-                        .frame(width: 8, height: 8)
-                        .offset(x: max(0, min(width - 8, width * progress - 4)))
+                    Circle().fill(.white)
+                        .overlay { Circle().strokeBorder(accent, lineWidth: 1) }
+                        .frame(width: thumbSize, height: thumbSize)
+                        .offset(x: max(0, min(width - thumbSize, width * progress - thumbSize / 2)))
                         .animation(reduceMotion || seekPreview != nil ? nil : .linear(duration: 0.2), value: progress)
                 }
             }
@@ -379,6 +400,41 @@ struct PlayerView: View {
         let minutes = whole / 60
         let remainder = whole % 60
         return "\(minutes):\(remainder < 10 ? "0" : "")\(remainder)"
+    }
+}
+
+private struct PlaybackLoadingSweep: View {
+    let reduceMotion: Bool
+    @State private var startedAt = Date()
+
+    var body: some View {
+        Group {
+            if reduceMotion {
+                sweep(at: 0.5)
+            } else {
+                TimelineView(.animation(minimumInterval: 1.0 / 30)) { context in
+                    let cycle = 1.12
+                    let phase = max(0, context.date.timeIntervalSince(startedAt)).truncatingRemainder(dividingBy: cycle)
+                    sweep(at: phase / cycle)
+                }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+
+    private func sweep(at fraction: Double) -> some View {
+        GeometryReader { geometry in
+            let tail = min(geometry.size.width * 0.30, 62)
+            let x = (geometry.size.width + tail + 5) * fraction - 5
+            ZStack(alignment: .trailing) {
+                LinearGradient(colors: [.clear, .white.opacity(0.18), .white.opacity(0.68)],
+                               startPoint: .leading, endPoint: .trailing)
+                Circle().fill(.white).frame(width: 5, height: 5)
+            }
+            .frame(width: tail, height: 5)
+            .offset(x: x - tail)
+        }
+        .clipShape(Capsule())
     }
 }
 

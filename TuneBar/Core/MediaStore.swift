@@ -8,9 +8,11 @@ final class MediaStore {
     private(set) var isSending = false
     private(set) var commandError: String?
     private(set) var actionFeedback: String?
+    private(set) var startingPlayback: TrackIdentity?
 
     private let provider: any MediaProvider
     private var observation: Task<Void, Never>?
+    private var startTimeout: Task<Void, Never>?
     var onTrackChange: ((TrackIdentity?) -> Void)?
     var onPlaybackChange: ((PlaybackState?) -> Void)?
 
@@ -27,6 +29,9 @@ final class MediaStore {
                 let track = state.snapshot?.identity
                 if track != previousTrack { self.onTrackChange?(track) }
                 let playback = state.snapshot?.playback
+                if self.startingPlayback != nil && (self.startingPlayback != track || playback == .playing) {
+                    self.clearPlaybackStart()
+                }
                 if playback != previousPlayback { self.onPlaybackChange?(playback) }
             }
         }
@@ -41,6 +46,16 @@ final class MediaStore {
         isSending = true
         commandError = nil
         actionFeedback = nil
+        if case .play = command, state.snapshot?.playback != .playing {
+            clearPlaybackStart()
+            startingPlayback = identity
+            startTimeout = Task { [weak self] in
+                do { try await Task.sleep(for: .seconds(4)) } catch { return }
+                self?.clearPlaybackStart()
+            }
+        } else {
+            clearPlaybackStart()
+        }
         defer { isSending = false }
         do {
             try await provider.send(command, expectedTrack: identity)
@@ -48,6 +63,7 @@ final class MediaStore {
                 actionFeedback = "Music output: \(output.name)"
             }
         } catch {
+            clearPlaybackStart()
             commandError = error.localizedDescription
             actionFeedback = error.localizedDescription
         }
@@ -55,7 +71,14 @@ final class MediaStore {
 
     func clearActionFeedback() { actionFeedback = nil }
 
+    private func clearPlaybackStart() {
+        startTimeout?.cancel()
+        startTimeout = nil
+        startingPlayback = nil
+    }
+
     func stopObserving() {
+        clearPlaybackStart()
         observation?.cancel()
         observation = nil
     }

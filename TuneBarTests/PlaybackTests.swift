@@ -37,6 +37,21 @@ struct PlaybackTests {
     }
 
     @Test
+    func timelineWaitsForMusicToReportAnAdvancingPlayhead() throws {
+        let track = try #require(fixture("playing").state.snapshot)
+        let delayed = TimelineAnchor(snapshot: track.resampled(position: 0, at: sampleTime, playback: .playing))
+        #expect(delayed.isWaitingForPosition)
+        #expect(delayed.elapsed(at: sampleTime + .seconds(2)) == 0)
+
+        let started = TimelineAnchor(snapshot: track.resampled(position: 0.5, at: sampleTime, playback: .playing))
+        #expect(!started.isWaitingForPosition)
+        #expect(started.elapsed(at: sampleTime + .seconds(1)) == 1.5)
+
+        let paused = TimelineAnchor(snapshot: track.resampled(position: 0, at: sampleTime, playback: .paused))
+        #expect(!paused.isWaitingForPosition)
+    }
+
+    @Test
     func unknownDurationAndInvalidNumericValuesAreUnavailable() throws {
         let station = try #require(fixture("unknown-duration").state.snapshot)
         let anchor = TimelineAnchor(snapshot: station)

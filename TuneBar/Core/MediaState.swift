@@ -125,8 +125,14 @@ protocol MediaProvider: Sendable {
 struct TimelineAnchor: Sendable {
     let snapshot: MediaSnapshot
 
+    var isWaitingForPosition: Bool {
+        snapshot.playback == .playing && snapshot.durationSeconds != nil
+            && (snapshot.positionSeconds ?? 0) == 0
+    }
+
     func elapsed(at now: ContinuousClock.Instant) -> Double? {
         guard let position = snapshot.positionSeconds else { return nil }
+        if isWaitingForPosition { return position }
         let delta = snapshot.sampledAt.duration(to: now).components
         let advanced = Double(delta.seconds) + Double(delta.attoseconds) / 1e18
         let projected = position + (snapshot.playback == .playing ? max(0, advanced) : 0)
