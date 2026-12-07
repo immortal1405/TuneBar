@@ -5,8 +5,7 @@ import QuartzCore
 final class StatusWaveformView: NSView {
     static let width: CGFloat = 22
     static let height: CGFloat = 15
-    private let strokes = (0..<7).map { _ in CAShapeLayer() }
-    private static let restingHeights: [Double] = [2, 4, 7, 11, 8, 5, 3]
+    private let strokes = [CAShapeLayer(), CAShapeLayer()]
     private var tint: TrackArtwork.RGB?
 
     init() {
@@ -18,8 +17,10 @@ final class StatusWaveformView: NSView {
             stroke.frame = CGRect(x: 0, y: 0, width: Self.width, height: Self.height)
             stroke.fillColor = nil
             stroke.lineCap = .round
-            stroke.lineWidth = index == 3 ? 2 : 1.6
-            stroke.path = Self.bar(at: index, height: Self.restingHeights[index])
+            stroke.lineJoin = .round
+            stroke.lineWidth = index == 0 ? 1.55 : 1.1
+            stroke.opacity = index == 0 ? 1 : 0.44
+            stroke.path = Self.trace(phase: Double(index), amplitude: index == 0 ? 3.2 : 2.1)
             layer?.addSublayer(stroke)
         }
         updateColor(animated: false)
@@ -49,15 +50,11 @@ final class StatusWaveformView: NSView {
             if playback == .playing && !reduceMotion {
                 guard stroke.animation(forKey: key) == nil else { continue }
                 let pulse = CAKeyframeAnimation(keyPath: "path")
-                pulse.values = (0...48).map { frame in
-                    let phase = Double(frame) / 48 * 2 * .pi
-                    let band = Double(index)
-                    let envelope = 0.56 + 0.30 * sin(2 * phase - 0.68 * band)
-                    let ripple = 0.14 * cos(3 * phase + band)
-                    let height = 1.5 + Self.restingHeights[index] * (envelope + ripple)
-                    return Self.bar(at: index, height: height)
+                pulse.values = (0...24).map { frame in
+                    Self.trace(phase: Double(frame) / 24 * 2 * .pi + Double(index),
+                               amplitude: index == 0 ? 4.1 : 2.6)
                 }
-                pulse.duration = 1.85
+                pulse.duration = index == 0 ? 1.1 : 1.5
                 pulse.calculationMode = .linear
                 pulse.repeatCount = .infinity
                 stroke.add(pulse, forKey: key)
@@ -67,11 +64,17 @@ final class StatusWaveformView: NSView {
         }
     }
 
-    private static func bar(at index: Int, height barHeight: Double) -> CGPath {
-        let x = 2 + Double(index) * (width - 4) / Double(restingHeights.count - 1)
+    private static func trace(phase: Double, amplitude: Double) -> CGPath {
         let path = CGMutablePath()
-        path.move(to: CGPoint(x: x, y: (height - barHeight) / 2))
-        path.addLine(to: CGPoint(x: x, y: (height + barHeight) / 2))
+        for step in 0...32 {
+            let fraction = Double(step) / 32
+            let envelope = sin(fraction * .pi)
+            let main = sin(2.15 * 2 * .pi * fraction - phase)
+            let overtone = 0.22 * sin(3.5 * 2 * .pi * fraction + phase)
+            let point = CGPoint(x: 1 + fraction * (width - 2),
+                                y: height / 2 + amplitude * envelope * (main + overtone))
+            if step == 0 { path.move(to: point) } else { path.addLine(to: point) }
+        }
         return path
     }
 
@@ -79,10 +82,8 @@ final class StatusWaveformView: NSView {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let foreground = NSColor.labelColor
             let accent = tint.map { NSColor(srgbRed: $0.red, green: $0.green, blue: $0.blue, alpha: 1) }
-            for (index, stroke) in strokes.enumerated() {
-                let fromCenter = Double(abs(index - 3))
-                let color = (accent?.blended(withFraction: 0.30 + 0.10 * (3 - fromCenter), of: foreground)
-                             ?? foreground).withAlphaComponent(1 - 0.14 * fromCenter).cgColor
+            let color = (accent?.blended(withFraction: 0.36, of: foreground) ?? foreground).cgColor
+            for stroke in strokes {
                 let previous = stroke.presentation()?.strokeColor ?? stroke.strokeColor
                 CATransaction.begin()
                 CATransaction.setDisableActions(true)
