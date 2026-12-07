@@ -5,6 +5,7 @@ import QuartzCore
 final class StatusDiscView: NSView {
     static let diameter: CGFloat = 20
     private let picture = CALayer()
+    private let spindle = CALayer()
     private var displayedImage: CGImage?
 
     init() {
@@ -17,6 +18,8 @@ final class StatusDiscView: NSView {
         layer?.masksToBounds = true
         picture.contentsGravity = .resizeAspectFill
         layer?.addSublayer(picture)
+        spindle.cornerRadius = 2
+        layer?.addSublayer(spindle)
         updateColor()
     }
 
@@ -29,6 +32,8 @@ final class StatusDiscView: NSView {
         super.layout()
         picture.bounds = bounds
         picture.position = CGPoint(x: bounds.midX, y: bounds.midY)
+        spindle.bounds = CGRect(x: 0, y: 0, width: 4, height: 4)
+        spindle.position = picture.position
     }
 
     override func viewDidChangeEffectiveAppearance() {
@@ -36,8 +41,11 @@ final class StatusDiscView: NSView {
         updateColor()
     }
 
-    func setImage(_ image: CGImage?) {
+    func setImage(_ image: CGImage?, trackIsLoaded: Bool, keepPrevious: Bool = false) {
         let previous = displayedImage
+        let image = trackIsLoaded ? (image ?? (keepPrevious ? previous : nil)) : nil
+        isHidden = !trackIsLoaded
+        spindle.isHidden = image != nil
         guard previous !== image else { return }
         displayedImage = image
         if previous != nil, image != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
@@ -48,14 +56,13 @@ final class StatusDiscView: NSView {
             picture.add(fade, forKey: "discArtwork")
         }
         picture.contents = image
-        isHidden = image == nil
     }
 
     func setSpinning(_ spinning: Bool) {
         let animationKey = "discRotation"
         let rotationKey = "transform.rotation.z"
         let existing = picture.animation(forKey: animationKey)
-        if spinning && !isHidden {
+        if spinning && !isHidden && displayedImage != nil {
             guard existing == nil else { return }
             let angle = picture.value(forKeyPath: rotationKey) as? Double ?? 0
             let spin = CABasicAnimation(keyPath: rotationKey)
@@ -78,6 +85,8 @@ final class StatusDiscView: NSView {
     private func updateColor() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.38).cgColor
+            layer?.backgroundColor = NSColor.labelColor.withAlphaComponent(0.16).cgColor
+            spindle.backgroundColor = NSColor.labelColor.withAlphaComponent(0.55).cgColor
         }
     }
 }

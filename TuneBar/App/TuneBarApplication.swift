@@ -117,27 +117,18 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func updateStatusImage(_ artwork: TrackArtwork?) {
         guard let button = statusItem?.button else { return }
-        statusDisc.setImage(artwork?.image)
+        statusDisc.setImage(artwork?.image, trackIsLoaded: store?.state.snapshot != nil,
+                            keepPrevious: artworkStore?.state == .loading)
         waveform.setTint(artworkStore?.tint, animate: !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         updateDiscMotion()
         let trailingSpace = waveform.isHidden ? 0 : statusArtGap + StatusWaveformView.width
         statusDiscOffset?.constant = -trailingSpace / 2
-        if artwork == nil, waveform.isHidden {
+        if statusDisc.isHidden, waveform.isHidden {
             button.image = NSImage(systemSymbolName: "music.note", accessibilityDescription: nil)
             return
         }
         let size = StatusDiscView.diameter
-        let hasArtwork = artwork != nil
-        let statusImage = NSImage(size: CGSize(width: size + trailingSpace, height: size), flipped: false) { _ in
-            if !hasArtwork {
-                let bounds = CGRect(x: 0, y: 0, width: size, height: size)
-                NSImage(systemSymbolName: "music.note", accessibilityDescription: nil)?
-                    .draw(in: bounds.insetBy(dx: 3, dy: 3))
-            }
-            return true
-        }
-        statusImage.isTemplate = !hasArtwork
-        button.image = statusImage
+        button.image = NSImage(size: CGSize(width: size + trailingSpace, height: size), flipped: false) { _ in true }
     }
 
     private func startPreview() {

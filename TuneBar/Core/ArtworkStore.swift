@@ -132,7 +132,10 @@ final class ArtworkStore {
                 }
             }
             guard let self, !Task.isCancelled, self.requestID == requestID else { return }
-            if self.current == nil { self.state = .failed }
+            if self.current == nil {
+                self.state = .failed
+                self.onChange?(nil)
+            }
         }
     }
 

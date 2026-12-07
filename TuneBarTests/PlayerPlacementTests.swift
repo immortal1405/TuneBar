@@ -12,7 +12,7 @@ struct PlayerPlacementTests {
         ))
         let image = try #require(context.makeImage())
         let disc = StatusDiscView()
-        disc.setImage(image)
+        disc.setImage(image, trackIsLoaded: true)
         disc.setSpinning(true)
         let picture = try #require(disc.layer?.sublayers?.first)
         #expect(!disc.isHidden)
@@ -20,6 +20,15 @@ struct PlayerPlacementTests {
         disc.setSpinning(false)
         #expect(picture.animation(forKey: "discRotation") == nil)
         #expect(disc.layer?.borderWidth == 0.75)
+
+        disc.setImage(nil, trackIsLoaded: true, keepPrevious: true)
+        #expect(!disc.isHidden)
+        #expect(picture.contents != nil)
+        disc.setImage(nil, trackIsLoaded: true)
+        #expect(!disc.isHidden)
+        #expect(picture.contents == nil)
+        disc.setImage(nil, trackIsLoaded: false)
+        #expect(disc.isHidden)
     }
 
     @Test @MainActor
