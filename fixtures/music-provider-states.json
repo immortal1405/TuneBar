@@ -90,6 +90,33 @@
     }
   },
   {
+    "case": "connecting",
+    "snapshot": {
+      "state": "connecting"
+    }
+  },
+  {
+    "case": "stopped",
+    "snapshot": {
+      "state": "ready",
+      "sessionGeneration": 1,
+      "itemKey": "mock-001",
+      "title": "Afsana",
+      "artist": "Niyam",
+      "album": "Afsana - Single",
+      "durationSeconds": 186,
+      "positionSeconds": 0,
+      "playback": "stopped",
+      "capabilities": {
+        "canPlay": true,
+        "canPause": true,
+        "canNext": true,
+        "canPrevious": true,
+        "canSeek": true
+      }
+    }
+  },
+  {
     "case": "no-track",
     "snapshot": {
       "state": "noTrack"

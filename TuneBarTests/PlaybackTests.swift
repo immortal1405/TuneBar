@@ -1,0 +1,116 @@
+import AppKit
+import SwiftUI
+import Testing
+@testable import TuneBar
+
+struct PlaybackTests {
+    private let sampleTime = ContinuousClock.now
+
+    @Test
+    func timelineAdvancesWhilePlayingAndClampsAtDuration() throws {
+        let playing = try fixture("playing")
+        let track = try #require(playing.state.snapshot)
+        let anchor = TimelineAnchor(snapshot: track)
+
+        #expect(anchor.elapsed(at: sampleTime - .seconds(1)) == 52)
+        #expect(anchor.elapsed(at: sampleTime + .milliseconds(1_500)) == 53.5)
+        #expect(anchor.elapsed(at: sampleTime + .seconds(200)) == 186)
+        #expect(anchor.remaining(at: sampleTime + .seconds(200)) == 0)
+    }
+
+    @Test
+    func timelineFreezesForPausedOrStoppedTracks() throws {
+        for scenarioID in ["paused", "stopped"] {
+            let track = try #require(fixture(scenarioID).state.snapshot)
+            let anchor = TimelineAnchor(snapshot: track)
+            #expect(anchor.elapsed(at: sampleTime + .seconds(100)) == track.positionSeconds)
+        }
+    }
+
+    @Test
+    func unknownDurationAndInvalidNumericValuesAreUnavailable() throws {
+        let station = try #require(fixture("unknown-duration").state.snapshot)
+        let anchor = TimelineAnchor(snapshot: station)
+        #expect(anchor.elapsed(at: sampleTime) == nil)
+        #expect(anchor.remaining(at: sampleTime) == nil)
+        #expect(!station.canSeek)
+
+        let invalid = MediaSnapshot(
+            identity: station.identity,
+            title: " ",
+            artist: nil,
+            album: nil,
+            durationSeconds: .infinity,
+            positionSeconds: .nan,
+            sampledAt: sampleTime,
+            playback: .unknown,
+            capabilities: station.capabilities
+        )
+        #expect(invalid.title == "Unknown track")
+        #expect(invalid.positionSeconds == nil)
+        #expect(invalid.durationSeconds == nil)
+    }
+
+    @Test
+    func mockTransportPublishesConfirmedStateAndGuardsTrackIdentity() async throws {
+        let previews = try fixtures()
+        let provider = MockMediaProvider(scenarios: previews, now: { sampleTime })
+        var updates = await provider.updates().makeAsyncIterator()
+        #expect(await updates.next() == .closed)
+
+        await provider.select("playing")
+        let playing = try #require(await updates.next()?.snapshot)
+
+        try await provider.send(.pause, expectedTrack: playing.identity)
+        let paused = try #require(await updates.next()?.snapshot)
+        #expect(paused.playback == .paused)
+
+        try await provider.send(.seek(seconds: 60), expectedTrack: paused.identity)
+        let sought = try #require(await updates.next()?.snapshot)
+        #expect(sought.playback == .paused)
+        #expect(sought.positionSeconds == 60)
+
+        try await provider.send(.play, expectedTrack: sought.identity)
+        #expect(await updates.next()?.snapshot?.playback == .playing)
+
+        try await provider.send(.next, expectedTrack: playing.identity)
+        let next = try #require(await updates.next()?.snapshot)
+        #expect(next.identity != playing.identity)
+        #expect(next.positionSeconds == 0)
+
+        await #expect(throws: MockMediaProvider.CommandError.trackChanged) {
+            try await provider.send(.seek(seconds: 90), expectedTrack: playing.identity)
+        }
+
+        try await provider.send(.previous, expectedTrack: next.identity)
+        #expect(await updates.next()?.snapshot?.identity == playing.identity)
+    }
+
+    @Test @MainActor
+    func eachBundledScenarioRendersInThePlayer() throws {
+        let previews = try fixtures()
+        #expect(Set(previews.map(\.id)) == [
+            "playing", "paused", "next-track", "unknown-duration", "closed",
+            "connecting", "stopped", "no-track", "permission-denied", "timeout",
+        ])
+
+        for preview in previews {
+            let provider = MockMediaProvider(scenarios: previews, initial: preview.state)
+            let store = MediaStore(provider: provider, initial: preview.state)
+            defer { store.stopObserving() }
+            let renderer = ImageRenderer(content: PlayerView(store: store, openSettings: {}, quit: {}))
+            let image = try #require(renderer.nsImage)
+            #expect(image.size.width == 330, Comment(rawValue: preview.id))
+            #expect(image.size.height > 60, Comment(rawValue: preview.id))
+        }
+    }
+
+    private func fixtures() throws -> [MockScenario] {
+        let url = try #require(Bundle.main.url(forResource: "music-provider-states", withExtension: "json"))
+        return try MockScenario.load(from: url, sampledAt: sampleTime)
+    }
+
+    private func fixture(_ id: MockScenario.ID) throws -> MockScenario {
+        try #require(fixtures().first(where: { $0.id == id }))
+    }
+}
