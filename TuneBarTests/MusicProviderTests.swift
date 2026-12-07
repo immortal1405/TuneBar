@@ -140,6 +140,22 @@ struct MusicProviderTests {
     }
 
     @Test @MainActor
+    func unknownDurationRejectsSeekBeforeSendingToMusic() async throws {
+        let events = ControlledMusicEvents(duration: nil)
+        let provider = MusicMediaProvider(events: events)
+        defer { provider.stopMonitoring() }
+        var updates = provider.updates().makeAsyncIterator()
+        provider.setProcess(MusicProcess(pid: 109, launchedAt: nil))
+        let track = try #require(await nextTrack(from: &updates))
+
+        #expect(!track.canSeek)
+        await #expect(throws: MusicEventError.unsupported) {
+            try await provider.send(.seek(seconds: 60), expectedTrack: track.identity)
+        }
+        #expect(await events.seekCount == 0)
+    }
+
+    @Test @MainActor
     func artworkRecoversWhenMusicInitiallyReturnsNoCover() async throws {
         let png = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII="))
         let events = ControlledMusicEvents(delayedArtwork: png)
@@ -177,6 +193,7 @@ private actor ControlledMusicEvents: MusicEvents {
     let started: AsyncStream<MusicSession>
     private var playback: PlaybackState = .playing
     private let seekReadDelay: Int?
+    private let duration: Double?
     private var seekReadbacks = 0
     private var seekTarget: Double?
     private var position = 10.0
@@ -188,12 +205,14 @@ private actor ControlledMusicEvents: MusicEvents {
     private(set) var artworkReads = 0
 
     init(readError: MusicEventError? = nil, authorizationError: MusicEventError? = nil,
-         holdFirstRead: Bool = false, delayedArtwork: Data? = nil, seekReadDelay: Int? = nil) {
+         holdFirstRead: Bool = false, delayedArtwork: Data? = nil, seekReadDelay: Int? = nil,
+         duration: Double? = 180) {
         self.readError = readError
         self.authorizationError = authorizationError
         self.holdFirstRead = holdFirstRead
         self.delayedArtwork = delayedArtwork
         self.seekReadDelay = seekReadDelay
+        self.duration = duration
         (started, startedContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
     }
 
@@ -226,7 +245,7 @@ private actor ControlledMusicEvents: MusicEvents {
         }
         let snapshot = MediaSnapshot(
             identity: TrackIdentity(sessionGeneration: session.generation, itemKey: "pid:\(session.process.pid)\(nextTransition == 2 ? ":next" : "")"),
-            title: "Example", artist: nil, album: nil, durationSeconds: 180,
+            title: "Example", artist: nil, album: nil, durationSeconds: duration,
             positionSeconds: position, sampledAt: .now, playback: playback,
             capabilities: MediaCapabilities(canPlay: true, canPause: true, canNext: true, canPrevious: true, canSeek: true)
         )

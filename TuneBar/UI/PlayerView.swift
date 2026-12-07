@@ -8,9 +8,9 @@ struct PlayerView: View {
     var isNotch = false
     var openOutputMenu: (() -> Void)?
     var outputPicker: OutputPickerState?
+    var isPresented: () -> Bool = { true }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var seekPreview: Double?
-    @State private var seekTrack: TrackIdentity?
+    @GestureState private var seekDrag: SeekDrag?
     @State private var seekHovered = false
     @AppStorage("playerShowsTotalDuration") private var showsTotalDuration = false
 
@@ -30,10 +30,6 @@ struct PlayerView: View {
         .padding(isNotch ? 12 : 16)
         .frame(width: size.width, height: size.height, alignment: .leading)
         .foregroundStyle(.white)
-        .onChange(of: store.state.snapshot?.identity) { _, _ in
-            seekPreview = nil
-            seekTrack = nil
-        }
         .background {
             if !isNotch {
                 background
@@ -215,7 +211,7 @@ struct PlayerView: View {
         } else {
             nil
         }
-        let preview = (seekTrack == track.identity ? seekPreview : nil) ?? pendingSeek
+        let preview = seekPreview(for: track) ?? pendingSeek
         let loading = preview == nil && (anchor.isWaitingForPosition || store.startingPlayback == track.identity)
         let elapsed = preview ?? anchor.elapsed(at: time)
         let remaining = preview.flatMap { seconds in track.durationSeconds.map { max(0, $0 - seconds) } }
@@ -269,6 +265,7 @@ struct PlayerView: View {
         GeometryReader { geometry in
             let accent = PlayerArtworkPalette(tint: artworkStore?.tint).accent
             let width = geometry.size.width
+            let seekPreview = seekPreview(for: track)
             let thumb = seekHovered || seekPreview != nil
             let railHeight: CGFloat = thumb ? 6 : 5
             let thumbSize: CGFloat = 9
@@ -291,21 +288,19 @@ struct PlayerView: View {
             .contentShape(Rectangle())
             .onHover { seekHovered = $0 }
             .gesture(DragGesture(minimumDistance: 0)
-                .onChanged { value in
-                    if seekTrack == nil { seekTrack = track.identity }
-                    guard seekTrack == track.identity, width > 0 else { return }
-                    seekPreview = max(0, min(1, value.location.x / width)) * duration
+                .updating($seekDrag) { value, drag, _ in
+                    guard width > 0 else { return }
+                    drag = SeekDrag(track: track.identity, seconds: seekSeconds(at: value.location.x, width: width,
+                                                                               duration: duration))
                 }
-                .onEnded { _ in
-                    if let target = seekPreview, let identity = seekTrack {
-                        Task { await store.send(.seek(seconds: target), expectedTrack: identity) }
-                    }
-                    seekPreview = nil
-                    seekTrack = nil
+                .onEnded { value in
+                    guard width > 0, isPresented(), store.state.snapshot?.identity == track.identity else { return }
+                    let target = seekSeconds(at: value.location.x, width: width, duration: duration)
+                    Task { await store.send(.seek(seconds: target), expectedTrack: track.identity) }
                 }, isEnabled: track.canSeek)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: thumb)
             .overlay(alignment: .topLeading) {
-                if let seekPreview, seekTrack == track.identity {
+                if let seekPreview {
                     Text(Self.timeLabel(seekPreview))
                         .font(.system(size: 10, weight: .medium).monospacedDigit())
                         .padding(.horizontal, 6)
@@ -326,6 +321,19 @@ struct PlayerView: View {
             let target = duration * progress + (direction == .increment ? 5 : -5)
             Task { await store.send(.seek(seconds: max(0, min(duration, target))), expectedTrack: track.identity) }
         }
+    }
+
+    private struct SeekDrag {
+        let track: TrackIdentity
+        let seconds: Double
+    }
+
+    private func seekPreview(for track: MediaSnapshot) -> Double? {
+        seekDrag?.track == track.identity ? seekDrag?.seconds : nil
+    }
+
+    private func seekSeconds(at x: CGFloat, width: CGFloat, duration: Double) -> Double {
+        max(0, min(1, x / width)) * duration
     }
 
     private func transport(_ track: MediaSnapshot) -> some View {

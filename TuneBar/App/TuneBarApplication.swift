@@ -192,7 +192,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             artworkStore: artworkStore,
             isNotch: isNotch,
             openOutputMenu: showsOutputMenu ? { [weak self] in self?.toggleOutputPicker() } : nil,
-            outputPicker: showsOutputMenu ? outputPicker : nil
+            outputPicker: showsOutputMenu ? outputPicker : nil,
+            isPresented: { [weak self] in
+                guard let self else { return false }
+                return isNotch ? self.notchPanel.isVisible : self.clickPanel.isVisible
+            }
         )
     }
 

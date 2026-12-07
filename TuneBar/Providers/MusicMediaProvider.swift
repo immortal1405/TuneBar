@@ -140,8 +140,11 @@ final class MusicMediaProvider: MediaProvider {
     }
 
     func send(_ command: MediaCommand, expectedTrack: TrackIdentity) async throws {
-        guard let session, state.snapshot?.identity == expectedTrack, !commandInFlight else {
+        guard let session, let snapshot = state.snapshot, snapshot.identity == expectedTrack, !commandInFlight else {
             throw MusicEventError.trackChanged
+        }
+        if case .seek(let seconds) = command, !snapshot.canSeek || !seconds.isFinite {
+            throw MusicEventError.unsupported
         }
         cancelTimer()
         commandInFlight = true
@@ -154,7 +157,7 @@ final class MusicMediaProvider: MediaProvider {
         guard !Task.isCancelled else {
             throw MusicEventError.trackChanged
         }
-        let seekDuration = state.snapshot?.durationSeconds
+        let seekDuration = snapshot.durationSeconds
         do {
             try await events.send(command, track: expectedTrack, session: session)
             if case .seek(let seconds) = command, let seekDuration {

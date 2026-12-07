@@ -71,6 +71,7 @@ final class NotchPlayerPanel {
     }
     var onVisibilityChange: (Bool) -> Void = { _ in }
     var content: (() -> PlayerView?)?
+    var isVisible: Bool { shownAt != nil }
 
     func setTrackReady(_ ready: Bool) {
         trackReady = ready
