@@ -13,9 +13,9 @@ enum TuneBarApplication {
 }
 
 @MainActor
-private final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+private final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
-    private let popover = NSPopover()
+    private let clickPanel = ClickPlayerPanel()
     private var settingsWindow: NSWindow?
     private var previewProvider: MockMediaProvider?
     private var musicProvider: MusicMediaProvider?
@@ -33,8 +33,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
             provider.startMonitoring()
         }
 
-        popover.behavior = .transient
-        popover.delegate = self
+        clickPanel.onVisibilityChange = { [weak self] visible in
+            self?.musicProvider?.setExpanded(visible)
+        }
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = item.button {
             button.image = NSImage(systemSymbolName: "music.note", accessibilityDescription: nil)
@@ -64,29 +65,22 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     }
 
     @objc private func togglePopover() {
-        if popover.isShown {
-            popover.performClose(nil)
+        if clickPanel.isVisible {
+            clickPanel.dismiss()
             return
         }
         guard let button = statusItem?.button, let store else { return }
-        popover.contentViewController = NSHostingController(rootView: PlayerView(
+        clickPanel.show(under: button, content: PlayerView(
             store: store,
             openSettings: { [weak self] in self?.showSettings() },
             quit: { NSApp.terminate(nil) },
             isPreview: previewProvider != nil,
             retry: { [weak self] in self?.musicProvider?.retry() }
         ))
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
-        musicProvider?.setExpanded(true)
-    }
-
-    func popoverDidClose(_ notification: Notification) {
-        popover.contentViewController = nil
-        musicProvider?.setExpanded(false)
     }
 
     private func showSettings() {
-        popover.performClose(nil)
+        clickPanel.dismiss()
         guard let store else { return }
         if settingsWindow == nil {
             let controller = NSHostingController(rootView: SettingsView(
@@ -110,6 +104,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDeleg
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        clickPanel.dismiss()
         store?.stopObserving()
         musicProvider?.stopMonitoring()
         if let statusItem { NSStatusBar.system.removeStatusItem(statusItem) }
