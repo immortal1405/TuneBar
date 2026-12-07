@@ -73,6 +73,12 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
         onVisibilityChange(true)
         window.setFrame(frame, display: true)
         window.makeKeyAndOrderFront(nil)
+        button.highlight(true)
+        // The status item's mouse-up tracking can clear its highlight after sending the action.
+        Task { @MainActor [weak self, weak window, weak button] in
+            guard let self, let window, self.window === window else { return }
+            button?.highlight(true)
+        }
         installMonitors()
         let gap = min(menuBarBottom, screen.visibleFrame.maxY) - window.frame.maxY
         let offset = window.frame.minX - anchorX
@@ -86,6 +92,7 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
         mouseMonitor = nil
         localMonitor = nil
         self.window = nil
+        anchor?.highlight(false)
         anchor = nil
         window.delegate = nil
         window.close()

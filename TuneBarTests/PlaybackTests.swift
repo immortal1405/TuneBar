@@ -4,6 +4,15 @@ import Testing
 @testable import TuneBar
 
 struct PlaybackTests {
+    @Test
+    func trackTextScrollsOnlyWhenItOverflowsAndMotionIsAllowed() {
+        #expect(TrackTextScroll.distance(textWidth: 140, availableWidth: 150, reduceMotion: false) == nil)
+        #expect(TrackTextScroll.distance(textWidth: 151, availableWidth: 150, reduceMotion: false) == nil)
+        #expect(TrackTextScroll.distance(textWidth: 240, availableWidth: 150, reduceMotion: true) == nil)
+        #expect(TrackTextScroll.distance(textWidth: 240, availableWidth: 0, reduceMotion: false) == nil)
+        #expect(TrackTextScroll.distance(textWidth: 240, availableWidth: 150, reduceMotion: false) == 268)
+    }
+
     private let sampleTime = ContinuousClock.now
 
     @Test

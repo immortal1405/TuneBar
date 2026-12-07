@@ -17,10 +17,12 @@ struct PlayerPlacementTests {
 
         panel.show(under: button, content: Text("TuneBar"))
         try #require(panel.isVisible)
+        #expect(button.cell?.isHighlighted == true)
         panel.dismissForExternalClick(at: CGPoint(x: anchor.midX, y: anchor.midY))
         #expect(panel.isVisible)
         panel.dismissForExternalClick(at: CGPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY))
         #expect(!panel.isVisible)
+        #expect(button.cell?.isHighlighted == false)
     }
 
     @Test

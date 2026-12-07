@@ -83,13 +83,7 @@ final class NativeMusicEvents: MusicEvents, Sendable {
     }
 
     func send(_ command: MediaCommand, track: TrackIdentity, session: MusicSession) async throws {
-        try await onQueue {
-            let transaction = Transaction(session: session)
-            guard let snapshot = try transaction.snapshot(), snapshot.identity == track else {
-                throw MusicEventError.trackChanged
-            }
-            try transaction.send(command, snapshot: snapshot)
-        }
+        try await onQueue { try Transaction(session: session).send(command, expectedTrack: track) }
     }
 
     private func onQueue<Value: Sendable>(_ work: @escaping @Sendable () throws -> Value) async throws -> Value {
@@ -188,17 +182,27 @@ private struct Transaction {
         return TrackIdentity(sessionGeneration: session.generation, itemKey: itemKey)
     }
 
-    func send(_ command: MediaCommand, snapshot: MediaSnapshot) throws {
-        let eventID: AEEventID
+    func send(_ command: MediaCommand, expectedTrack: TrackIdentity) throws {
+        let transportID: AEEventID? = switch command {
+        case .play: 0x506c6179 // Play
+        case .pause: 0x50617573 // Paus
+        case .next: 0x4e657874 // Next
+        case .previous: 0x50726576 // Prev
+        default: nil
+        }
+        if let transportID {
+            guard let track = try currentTrack(), try identity(of: track) == expectedTrack,
+                  let after = try currentTrack(), track.data == after.data else {
+                throw MusicEventError.trackChanged
+            }
+            _ = try reply(to: makeEvent(class: 0x686f6f6b, id: transportID)) // hook
+            return
+        }
+
+        guard let snapshot = try snapshot(), snapshot.identity == expectedTrack else {
+            throw MusicEventError.trackChanged
+        }
         switch command {
-        case .play:
-            eventID = 0x506c6179 // Play
-        case .pause:
-            eventID = 0x50617573 // Paus
-        case .next:
-            eventID = 0x4e657874 // Next
-        case .previous:
-            eventID = 0x50726576 // Prev
         case .seek(let seconds):
             guard snapshot.canSeek, seconds.isFinite, let duration = snapshot.durationSeconds else {
                 throw MusicEventError.unsupported
@@ -224,8 +228,9 @@ private struct Transaction {
             guard snapshot.options.volume != nil else { throw MusicEventError.unsupported }
             try set(.volume, to: NSAppleEventDescriptor(int32: Int32(min(max(0, value), 100))))
             return
+        default:
+            throw MusicEventError.unsupported
         }
-        _ = try reply(to: makeEvent(class: 0x686f6f6b, id: eventID)) // hook
     }
 
     private static let repeatCodes: [MusicRepeat: DescType] = [

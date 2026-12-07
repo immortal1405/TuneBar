@@ -6,6 +6,7 @@ struct PlayerView: View {
     var retry: (() -> Void)?
     var artworkStore: ArtworkStore?
     var isNotch = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showsVolume = false
 
     var body: some View {
@@ -92,18 +93,12 @@ struct PlayerView: View {
     private func header(_ track: MediaSnapshot) -> some View {
         HStack(alignment: .top, spacing: 6) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(track.title)
-                    .font(.system(size: isNotch ? 12 : 13, weight: .bold))
-                    .lineLimit(1)
-                    .help(track.title)
+                ScrollingTrackText(value: track.title, font: .system(size: isNotch ? 12 : 13, weight: .bold))
 
                 let details = [track.artist, track.album].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " — ")
                 if !details.isEmpty {
-                    Text(details)
-                        .font(.system(size: 10, weight: .medium))
+                    ScrollingTrackText(value: details, font: .system(size: 10, weight: .medium))
                         .foregroundStyle(.white.opacity(0.75))
-                        .lineLimit(1)
-                        .help(details)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -170,6 +165,7 @@ struct PlayerView: View {
     private func transport(_ track: MediaSnapshot) -> some View {
         let primary = Color.white.opacity(0.94)
         let secondary = Color.white.opacity(0.68)
+        let playing = track.playback == .playing
         return HStack(spacing: 2) {
             if !isNotch, let shuffle = track.options.shuffle {
                 control(shuffle ? "Turn Shuffle Off" : "Turn Shuffle On", symbol: "shuffle",
@@ -177,11 +173,11 @@ struct PlayerView: View {
             }
             control("Previous Track", symbol: "backward.fill", .previous, enabled: track.capabilities.canPrevious,
                     tint: primary, size: 15)
-            if track.playback == .playing {
-                control("Pause", symbol: "pause.fill", .pause, enabled: track.capabilities.canPause, tint: primary, size: 18)
-            } else {
-                control("Play", symbol: "play.fill", .play, enabled: track.capabilities.canPlay, tint: primary, size: 18)
-            }
+            control(
+                playing ? "Pause" : "Play", symbol: playing ? "pause.fill" : "play.fill",
+                playing ? .pause : .play, enabled: playing ? track.capabilities.canPause : track.capabilities.canPlay,
+                tint: primary, size: 18
+            )
             control("Next Track", symbol: "forward.fill", .next, enabled: track.capabilities.canNext,
                     tint: primary, size: 15)
             if !isNotch, let repeatMode = track.options.repeatMode {
@@ -231,11 +227,13 @@ struct PlayerView: View {
             Image(systemName: symbol)
                 .font(.system(size: size, weight: .semibold))
                 .foregroundStyle(tint)
+                .contentTransition(reduceMotion ? .identity : .symbolEffect)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: symbol)
                 .frame(maxWidth: .infinity)
                 .frame(height: 24)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PlayerPressStyle())
         .accessibilityLabel(title)
         .help(title)
     }
@@ -245,6 +243,21 @@ struct PlayerView: View {
         let minutes = whole / 60
         let remainder = whole % 60
         return "\(minutes):\(remainder < 10 ? "0" : "")\(remainder)"
+    }
+}
+
+private struct PlayerPressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.90 : 1)
+            .background {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(.white.opacity(configuration.isPressed ? 0.14 : 0))
+            }
+            .animation(reduceMotion ? nil : .easeOut(duration: configuration.isPressed ? 0.07 : 0.15),
+                       value: configuration.isPressed)
     }
 }
 
