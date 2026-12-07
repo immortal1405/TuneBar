@@ -329,7 +329,8 @@ struct PlayerView: View {
         return HStack(spacing: isNotch ? 10 : 6) {
             if let shuffle = track.options.shuffle {
                 control(shuffle ? "Turn Shuffle Off" : "Turn Shuffle On", symbol: "shuffle",
-                        .setShuffle(!shuffle), tint: shuffle ? accent : secondary, active: shuffle)
+                        .setShuffle(!shuffle), tint: shuffle ? accent : secondary, active: shuffle,
+                        showsBackground: shuffle)
                     .transition(.opacity.combined(with: .scale(scale: 0.8)))
             }
             if track.capabilities.canPrevious {
@@ -347,13 +348,14 @@ struct PlayerView: View {
                         tint: primary, size: 15, showsBackground: false)
             }
             if let repeatMode = track.options.repeatMode {
+                let looping = repeatMode != .off
                 let label = switch repeatMode {
                 case .off: "Loop Off"
                 case .all: "Loop All"
                 case .one: "Loop One"
                 }
                 control(label, symbol: repeatMode == .one ? "repeat.1" : "repeat", .setRepeat(repeatMode.next),
-                        tint: repeatMode == .off ? secondary : accent, active: repeatMode != .off)
+                        tint: looping ? accent : secondary, active: looping, showsBackground: looping)
                     .transition(.opacity.combined(with: .scale(scale: 0.8)))
             }
         }
