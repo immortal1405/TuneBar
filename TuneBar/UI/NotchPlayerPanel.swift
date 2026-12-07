@@ -3,7 +3,7 @@ import SwiftUI
 
 struct NotchPlacement: Equatable {
     static let panelSize = CGSize(width: 314, height: 128)
-    static let shoulderWidth: CGFloat = 10
+    static let shoulderWidth: CGFloat = 17
     let trigger: CGRect
     let panel: CGRect
     let topInset: CGFloat
@@ -185,6 +185,7 @@ final class NotchPlayerPanel {
 }
 
 private struct NotchPresentation: View {
+    private static let surfaceBlack = Color(nsColor: NSColor(deviceRed: 0, green: 0, blue: 0, alpha: 1))
     let content: PlayerView
     let placement: NotchPlacement
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -197,7 +198,7 @@ private struct NotchPresentation: View {
             .padding(.bottom, contentLift)
             .padding(.horizontal, NotchPlacement.shoulderWidth)
             .environment(\.colorScheme, .dark)
-            .background(Color(.sRGB, white: 0, opacity: 1))
+            .background(Self.surfaceBlack)
             .mask(alignment: .top) {
                 NotchSurface()
                     .frame(height: revealed || reduceMotion ? placement.panel.height : placement.topInset)
@@ -217,8 +218,8 @@ private struct NotchSurface: Shape {
         let shoulderWidth = NotchPlacement.shoulderWidth
         let left = rect.minX + shoulderWidth
         let right = rect.maxX - shoulderWidth
-        let shoulder = rect.minY + 13
-        let radius = min(25, rect.maxY - shoulder)
+        let shoulder = rect.minY + 20
+        let radius = max(0, min(33, rect.maxY - shoulder))
         var path = Path()
         path.move(to: CGPoint(x: rect.minX, y: rect.minY))
         path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
