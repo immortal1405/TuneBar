@@ -73,7 +73,7 @@ struct ScrollingTrackText: View {
         do {
             while !Task.isCancelled {
                 try await clock.sleep(for: TrackTextScroll.startDelay)
-                withAnimation(.linear(duration: duration)) { offset = distance }
+                withAnimation(.timingCurve(0.20, 0, 0.80, 1, duration: duration)) { offset = distance }
                 try await clock.sleep(for: .seconds(duration))
                 resetOffset()
             }

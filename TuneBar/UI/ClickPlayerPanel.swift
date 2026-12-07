@@ -102,8 +102,8 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
         } else {
             window.ignoresMouseEvents = true
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.14
-                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                context.duration = 0.20
+                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 window.animator().alphaValue = 0
             } completionHandler: {
                 Task { @MainActor in window.close() }
@@ -122,7 +122,15 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
         guard let window else { return }
         let extra = visible ? OutputPickerView.height + OutputPickerView.spacing : 0
         let frame = PlayerPlacement.resizing(window.frame, toHeight: PlayerPlacement.clickSize.height + extra)
-        window.setFrame(frame, display: true)
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            window.setFrame(frame, display: true)
+        } else {
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.24
+                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                window.animator().setFrame(frame, display: true)
+            }
+        }
     }
 
     private func installMonitors() {

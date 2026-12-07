@@ -5,6 +5,7 @@ import QuartzCore
 final class StatusDiscView: NSView {
     static let diameter: CGFloat = 20
     private let picture = CALayer()
+    private var displayedImage: CGImage?
 
     init() {
         super.init(frame: .zero)
@@ -36,6 +37,16 @@ final class StatusDiscView: NSView {
     }
 
     func setImage(_ image: CGImage?) {
+        let previous = displayedImage
+        guard previous !== image else { return }
+        displayedImage = image
+        if previous != nil, image != nil, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let fade = CATransition()
+            fade.type = .fade
+            fade.duration = 0.22
+            fade.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            picture.add(fade, forKey: "discArtwork")
+        }
         picture.contents = image
         isHidden = image == nil
     }

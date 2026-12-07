@@ -1,12 +1,18 @@
 import AppKit
+import Observation
 import SwiftUI
 
 struct NotchPlacement: Equatable {
     static let panelSize = CGSize(width: 314, height: 128)
     static let shoulderWidth: CGFloat = 17
+    static let topBleed: CGFloat = 1
     let trigger: CGRect
     let panel: CGRect
     let topInset: CGFloat
+
+    var windowFrame: CGRect {
+        CGRect(x: panel.minX, y: panel.minY, width: panel.width, height: panel.height + Self.topBleed)
+    }
 
     init?(screen: CGRect, visible: CGRect, topInset: CGFloat, left: CGRect?, right: CGRect?) {
         guard topInset > 0, let left, let right, !left.isEmpty, !right.isEmpty,
@@ -49,6 +55,9 @@ final class NotchPlayerPanel {
     private var timer: Timer?
     private var lastPointer: CGPoint?
     private var window: Window?
+    private var windowPlacement: NotchPlacement?
+    private var reveal: NotchReveal?
+    private var closingTask: Task<Void, Never>?
     private var pending: (placement: NotchPlacement, enteredAt: ContinuousClock.Instant)?
     private var shownAt: NotchPlacement?
     private var leftAt: ContinuousClock.Instant?
@@ -121,7 +130,7 @@ final class NotchPlayerPanel {
             if shownAt.trigger.contains(pointer) || shownAt.panel.contains(pointer) {
                 leftAt = nil
             } else if let leftAt {
-                if leftAt.duration(to: now) >= .milliseconds(165) { hide() }
+                if leftAt.duration(to: now) >= .milliseconds(165) { hide(animated: true) }
             } else {
                 leftAt = now
             }
@@ -150,10 +159,22 @@ final class NotchPlayerPanel {
     }
 
     private func show(at placement: NotchPlacement) {
+        if let window, windowPlacement == placement, let reveal {
+            closingTask?.cancel()
+            closingTask = nil
+            window.ignoresMouseEvents = false
+            reveal.isOpen = true
+            shownAt = placement
+            pending = nil
+            onVisibilityChange(true)
+            return
+        }
         guard let content = content?() else { return }
-        let window = Window(contentRect: placement.panel, styleMask: [.borderless, .nonactivatingPanel],
+        closeWindow()
+        let reveal = NotchReveal()
+        let window = Window(contentRect: placement.windowFrame, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
-        let host = NSHostingView(rootView: NotchPresentation(content: content, placement: placement))
+        let host = NSHostingView(rootView: NotchPresentation(content: content, placement: placement, reveal: reveal))
         host.sizingOptions = []
         window.contentView = host
         window.isOpaque = false
@@ -166,59 +187,94 @@ final class NotchPlayerPanel {
         window.becomesKeyOnlyIfNeeded = true
         window.onEscape = { [weak self] in self?.resetContext() }
         self.window = window
+        self.windowPlacement = placement
+        self.reveal = reveal
         shownAt = placement
         pending = nil
-        window.setFrame(placement.panel, display: true)
+        window.setFrame(placement.windowFrame, display: true)
         window.orderFrontRegardless()
         onVisibilityChange(true)
     }
 
-    private func hide() {
+    private func hide(animated: Bool = false) {
         pending = nil
         leftAt = nil
+        let wasShown = shownAt != nil
         shownAt = nil
         guard let window else { return }
-        self.window = nil
-        window.close()
-        onVisibilityChange(false)
+        if wasShown { onVisibilityChange(false) }
+        if animated, let reveal, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            window.ignoresMouseEvents = true
+            reveal.isOpen = false
+            closingTask = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(240)) } catch { return }
+                self?.closeWindow()
+            }
+        } else {
+            closeWindow()
+        }
     }
+
+    private func closeWindow() {
+        closingTask?.cancel()
+        closingTask = nil
+        window?.close()
+        window = nil
+        windowPlacement = nil
+        reveal = nil
+    }
+}
+
+@MainActor @Observable
+private final class NotchReveal {
+    var isOpen = true
 }
 
 private struct NotchPresentation: View {
     private static let surfaceBlack = Color(nsColor: NSColor(deviceRed: 0, green: 0, blue: 0, alpha: 1))
     let content: PlayerView
     let placement: NotchPlacement
+    let reveal: NotchReveal
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var revealed = false
+    @State private var ready = false
 
     var body: some View {
         let contentLift = min(5, placement.topInset)
+        let visible = reveal.isOpen && (ready || reduceMotion)
         content
-            .padding(.top, placement.topInset - contentLift)
+            .offset(y: visible ? 0 : -12)
+            .opacity(visible ? 1 : 0)
+            .padding(.top, placement.topInset - contentLift + NotchPlacement.topBleed)
             .padding(.bottom, contentLift)
             .padding(.horizontal, NotchPlacement.shoulderWidth)
             .environment(\.colorScheme, .dark)
             .background(Self.surfaceBlack)
-            .mask(alignment: .top) {
-                NotchSurface()
-                    .frame(height: revealed || reduceMotion ? placement.panel.height : placement.topInset)
-            }
+            .clipShape(NotchSurface(reveal: visible ? 1 : 0))
+            .animation(reduceMotion ? nil : .easeInOut(duration: reveal.isOpen ? 0.24 : 0.20), value: visible)
             .task {
-                // Let the hosting view establish the collapsed shape before revealing it.
-                await Task.yield()
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-                    revealed = true
-                }
+                guard !reduceMotion else { ready = true; return }
+                do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+                ready = true
             }
     }
 }
 
-private struct NotchSurface: Shape {
-    func path(in rect: CGRect) -> Path {
+struct NotchSurface: Shape {
+    var reveal: CGFloat
+
+    var animatableData: CGFloat {
+        get { reveal }
+        set { reveal = newValue }
+    }
+
+    func path(in bounds: CGRect) -> Path {
+        let height = bounds.height * min(1, max(0, reveal))
+        guard height > NotchPlacement.topBleed else { return Path() }
+        let rect = CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: height)
         let shoulderWidth = NotchPlacement.shoulderWidth
         let left = rect.minX + shoulderWidth
         let right = rect.maxX - shoulderWidth
-        let shoulder = rect.minY + 20
+        let shoulder = rect.minY + min(20, height * 0.55)
         let radius = max(0, min(33, rect.maxY - shoulder))
         var path = Path()
         path.move(to: CGPoint(x: rect.minX, y: rect.minY))

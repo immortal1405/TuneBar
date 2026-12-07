@@ -49,6 +49,7 @@ final class StatusWaveformView: NSView {
             let key = "waveformPulse"
             if playback == .playing && !reduceMotion {
                 guard stroke.animation(forKey: key) == nil else { continue }
+                stroke.removeAnimation(forKey: "waveformSettle")
                 let pulse = CAKeyframeAnimation(keyPath: "path")
                 pulse.values = (0...24).map { frame in
                     Self.trace(phase: Double(frame) / 24 * 2 * .pi + Double(index),
@@ -58,8 +59,18 @@ final class StatusWaveformView: NSView {
                 pulse.calculationMode = .linear
                 pulse.repeatCount = .infinity
                 stroke.add(pulse, forKey: key)
+            } else if let from = stroke.presentation()?.path,
+                      stroke.animation(forKey: key) != nil, playback != nil, !reduceMotion {
+                stroke.removeAnimation(forKey: key)
+                let settle = CABasicAnimation(keyPath: "path")
+                settle.fromValue = from
+                settle.toValue = stroke.path
+                settle.duration = 0.20
+                settle.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                stroke.add(settle, forKey: "waveformSettle")
             } else {
                 stroke.removeAnimation(forKey: key)
+                if reduceMotion || playback == nil { stroke.removeAnimation(forKey: "waveformSettle") }
             }
         }
     }

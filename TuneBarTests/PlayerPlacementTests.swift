@@ -31,7 +31,7 @@ struct PlayerPlacementTests {
 
         waveform.update(.paused, reduceMotion: false)
         #expect(!waveform.isHidden)
-        #expect(waveform.layer?.sublayers?.allSatisfy { $0.animationKeys()?.isEmpty != false } == true)
+        #expect(waveform.layer?.sublayers?.allSatisfy { $0.animation(forKey: "waveformPulse") == nil } == true)
 
         waveform.update(.playing, reduceMotion: true)
         #expect(!waveform.isHidden)
@@ -123,9 +123,19 @@ struct PlayerPlacementTests {
         #expect(placement.panel.midX == placement.trigger.midX)
         #expect(placement.trigger.intersects(placement.panel))
         #expect(placement.panel.maxY == screen.maxY)
+        #expect(placement.windowFrame.maxY > screen.maxY)
+        #expect(placement.windowFrame.minY == placement.panel.minY)
         #expect(placement.panel.maxY - placement.topInset == left.minY)
         #expect(screen.contains(placement.panel))
         #expect(NotchPlacement(screen: screen, visible: screen, topInset: 37.5, left: left, right: right) == nil)
         #expect(NotchPlacement(screen: screen, visible: visible, topInset: 0, left: nil, right: nil) == nil)
+    }
+
+    @Test
+    func collapsedNotchSurfaceDrawsNoPixels() {
+        let bounds = CGRect(x: 0, y: 0, width: 348, height: 167)
+        #expect(NotchSurface(reveal: 0).path(in: bounds).isEmpty)
+        #expect(NotchSurface(reveal: 0.5).path(in: bounds).boundingRect.height == bounds.height / 2)
+        #expect(NotchSurface(reveal: 1).path(in: bounds).boundingRect == bounds)
     }
 }

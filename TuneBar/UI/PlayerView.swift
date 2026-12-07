@@ -14,6 +14,10 @@ struct PlayerView: View {
     @State private var seekHovered = false
     @AppStorage("playerShowsTotalDuration") private var showsTotalDuration = false
 
+    private var artworkIdentity: ObjectIdentifier? {
+        artworkStore?.current.map { ObjectIdentifier($0.image) }
+    }
+
     var body: some View {
         let size = isNotch ? NotchPlacement.panelSize : PlayerPlacement.clickSize
         Group {
@@ -70,7 +74,7 @@ struct PlayerView: View {
                         .opacity(0.12)
                 }
                 .clipped()
-                .id(artworkStore?.displayedTrack)
+                .id(artworkIdentity)
                 .transition(.opacity)
             }
         }
@@ -80,7 +84,7 @@ struct PlayerView: View {
             }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.4), value: tint)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.4), value: colors)
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: artworkStore?.displayedTrack)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: artworkIdentity)
     }
 
     private var idleView: some View {
@@ -133,7 +137,7 @@ struct PlayerView: View {
                 header(track)
 
                 if track.playback == .playing {
-                    TimelineView(.periodic(from: .now, by: reduceMotion ? 1 : 0.2)) { _ in
+                    TimelineView(.periodic(from: .now, by: reduceMotion ? 1 : 0.12)) { _ in
                         timeline(track, at: .now)
                     }
                 } else {
@@ -185,7 +189,7 @@ struct PlayerView: View {
                 Image(decorative: image, scale: 1)
                     .resizable()
                     .scaledToFill()
-                    .id(artworkStore?.displayedTrack)
+                    .id(artworkIdentity)
                     .transition(.opacity)
             } else {
                 Image(systemName: "music.note")
@@ -199,7 +203,7 @@ struct PlayerView: View {
         .clipShape(shape)
         .overlay { shape.strokeBorder(.white.opacity(0.14), lineWidth: 1) }
         .shadow(color: .black.opacity(0.32), radius: 6, y: 3)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: artworkStore?.displayedTrack)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: artworkIdentity)
     }
 
     private func timeline(_ track: MediaSnapshot, at time: ContinuousClock.Instant) -> some View {
@@ -212,11 +216,18 @@ struct PlayerView: View {
         return VStack(spacing: 2) {
             HStack {
                 Text(Self.timeLabel(elapsed))
+                    .contentTransition(reduceMotion || preview != nil ? .identity : .numericText())
+                    .animation(reduceMotion || preview != nil ? nil : .easeInOut(duration: 0.17),
+                               value: Self.timeLabel(elapsed))
                     .accessibilityLabel("Elapsed, \(Self.timeLabel(elapsed))")
                 Spacer()
                 if let remaining, let duration = track.durationSeconds {
                     let label = showsTotalDuration ? Self.timeLabel(duration) : "−\(Self.timeLabel(remaining))"
-                    Button { showsTotalDuration.toggle() } label: { Text(label) }
+                    Button { showsTotalDuration.toggle() } label: {
+                        Text(label)
+                            .contentTransition(reduceMotion || preview != nil ? .identity : .numericText())
+                            .animation(reduceMotion || preview != nil ? nil : .easeInOut(duration: 0.17), value: label)
+                    }
                         .buttonStyle(.plain)
                         .help(showsTotalDuration ? "Show remaining time" : "Show total duration")
                         .accessibilityLabel(showsTotalDuration ? "Total duration, \(label)" : "Remaining, \(label)")
@@ -236,6 +247,7 @@ struct PlayerView: View {
                     .id(track.identity)
             }
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: loading)
     }
 
     private func timelineRail(highlighted: Bool) -> some View {
@@ -259,13 +271,13 @@ struct PlayerView: View {
                                                startPoint: .leading, endPoint: .trailing))
                     .overlay { Capsule().strokeBorder(.white.opacity(0.19), lineWidth: 0.5) }
                     .frame(width: width * progress, height: railHeight)
-                    .animation(reduceMotion || seekPreview != nil ? nil : .linear(duration: 0.2), value: progress)
+                    .animation(reduceMotion || seekPreview != nil ? nil : .linear(duration: 0.12), value: progress)
                 if track.canSeek && thumb {
                     Circle().fill(.white)
                         .overlay { Circle().strokeBorder(accent, lineWidth: 1) }
                         .frame(width: thumbSize, height: thumbSize)
                         .offset(x: max(0, min(width - thumbSize, width * progress - thumbSize / 2)))
-                        .animation(reduceMotion || seekPreview != nil ? nil : .linear(duration: 0.2), value: progress)
+                        .animation(reduceMotion || seekPreview != nil ? nil : .linear(duration: 0.12), value: progress)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
