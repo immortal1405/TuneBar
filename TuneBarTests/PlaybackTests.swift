@@ -98,7 +98,7 @@ struct PlaybackTests {
             let provider = MockMediaProvider(scenarios: previews, initial: preview.state)
             let store = MediaStore(provider: provider, initial: preview.state)
             defer { store.stopObserving() }
-            let renderer = ImageRenderer(content: PlayerView(store: store, openSettings: {}, quit: {}))
+            let renderer = ImageRenderer(content: PlayerView(store: store))
             let image = try #require(renderer.nsImage)
             #expect(image.size.width == 330, Comment(rawValue: preview.id))
             #expect(image.size.height > 60, Comment(rawValue: preview.id))
@@ -112,13 +112,13 @@ struct PlaybackTests {
         let provider = MockMediaProvider(scenarios: previews, initial: playing.state)
         let store = MediaStore(provider: provider, initial: playing.state)
         defer { store.stopObserving() }
-        let click = PlayerView(store: store, openSettings: {}, quit: {})
-        let notch = PlayerView(store: store, openSettings: {}, quit: {}, isNotch: true)
+        let click = PlayerView(store: store)
+        let notch = PlayerView(store: store, isNotch: true)
 
         let light = try #require(ImageRenderer(content: click.environment(\.colorScheme, .light)).nsImage)
         let dark = try #require(ImageRenderer(content: click.environment(\.colorScheme, .dark)).nsImage)
         let hover = try #require(ImageRenderer(content: notch.environment(\.colorScheme, .dark)).nsImage)
-        #expect(light.size == CGSize(width: 330, height: 190))
+        #expect(light.size == PlayerPlacement.clickSize)
         #expect(dark.size == light.size)
         #expect(hover.size == NotchPlacement.panelSize)
     }
@@ -140,7 +140,7 @@ struct PlaybackTests {
         defer { player.setTrackReady(false) }
         var changes: [Bool] = []
         player.onVisibilityChange = { changes.append($0) }
-        player.content = { PlayerView(store: store, openSettings: {}, quit: {}, isNotch: true) }
+        player.content = { PlayerView(store: store, isNotch: true) }
         let entry = CGPoint(x: geometry.trigger.midX, y: geometry.trigger.maxY - 1)
         let card = CGPoint(x: geometry.panel.midX, y: geometry.panel.midY)
         let elsewhere = CGPoint(x: screen.midX, y: screen.midY)

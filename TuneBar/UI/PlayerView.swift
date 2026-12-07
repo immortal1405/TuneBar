@@ -1,66 +1,42 @@
-import AppKit
 import SwiftUI
 
 struct PlayerView: View {
     let store: MediaStore
-    let openSettings: () -> Void
-    let quit: () -> Void
     var isPreview = true
     var retry: (() -> Void)?
     var artworkStore: ArtworkStore?
     var isNotch = false
+    @State private var showsVolume = false
 
     var body: some View {
         let size = isNotch ? NotchPlacement.panelSize : PlayerPlacement.clickSize
-        VStack(alignment: .leading, spacing: 12) {
+        Group {
             if let track = store.state.snapshot {
                 trackView(track)
             } else {
                 idleView
             }
-
-            if !isNotch {
-                clickFooter
-            }
         }
-        .padding(isNotch ? 12 : 14)
-        .frame(width: size.width, height: size.height)
+        .padding(isNotch ? 12 : 10)
+        .frame(width: size.width, height: size.height, alignment: .leading)
+        .foregroundStyle(.white)
         .background {
-            if !isNotch, let tint = artworkStore?.current?.averageColor {
-                LinearGradient(
-                    colors: [Color(red: tint.red, green: tint.green, blue: tint.blue).opacity(0.38), .clear],
-                    startPoint: .topLeading, endPoint: .bottomTrailing
-                )
+            if !isNotch {
+                background
             }
         }
     }
 
-    private var clickFooter: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let error = store.commandError {
-                Text(error)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Divider()
-
-            HStack {
-                Button("Open Music", systemImage: "arrow.up.right.square", action: openMusic)
-                Spacer()
-                if isPreview {
-                    Text("Preview")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                Button("Settings", systemImage: "gearshape", action: openSettings)
-                    .labelStyle(.iconOnly)
-                    .help("Settings")
-                Button("Quit TuneBar", systemImage: "power", action: quit)
-                    .labelStyle(.iconOnly)
-                    .help("Quit TuneBar")
-            }
-            .buttonStyle(.borderless)
+    private var background: some View {
+        let tint = artworkStore?.current?.averageColor
+        let color = Color(red: tint?.red ?? 0.48, green: tint?.green ?? 0.28, blue: tint?.blue ?? 0.24)
+        return LinearGradient(
+            colors: [Color(red: 0.17, green: 0.125, blue: 0.13), Color(red: 0.09, green: 0.066, blue: 0.073)],
+            startPoint: .top, endPoint: .bottomTrailing
+        )
+        .overlay {
+            LinearGradient(colors: [color.opacity(0.46), color.opacity(0.10)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
         }
     }
 
@@ -68,7 +44,7 @@ struct PlayerView: View {
         HStack(spacing: 12) {
             Image(systemName: "music.note")
                 .font(.title2)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.white.opacity(0.66))
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 8) {
                 Text(store.state.musicStatus)
@@ -76,30 +52,21 @@ struct PlayerView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 if !isPreview, let label = store.state.musicAction, let retry {
                     Button(label, action: retry)
+                        .buttonStyle(.plain)
+                        .fontWeight(.semibold)
                 }
             }
         }
-        .frame(minHeight: 44)
+        .padding(.horizontal, 6)
     }
 
     private func trackView(_ track: MediaSnapshot) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: isNotch ? 12 : 15) {
             artwork
                 .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: 5) {
-                Text(track.title)
-                    .font(.headline)
-                    .lineLimit(1)
-                    .help(track.title)
-                let details = [track.artist, track.album].compactMap { $0 }.joined(separator: " · ")
-                if !details.isEmpty {
-                    Text(details)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .help(details)
-                }
+            VStack(alignment: .leading, spacing: 6) {
+                header(track)
 
                 if track.playback == .playing {
                     TimelineView(.periodic(from: .now, by: 1)) { _ in
@@ -109,28 +76,50 @@ struct PlayerView: View {
                     timeline(track, at: .now)
                 }
 
-                HStack(spacing: 16) {
-                    control("Previous Track", symbol: "backward.fill", .previous, enabled: track.capabilities.canPrevious)
-                    if track.playback == .playing {
-                        control("Pause", symbol: "pause.fill", .pause, enabled: track.capabilities.canPause)
-                    } else {
-                        control("Play", symbol: "play.fill", .play, enabled: track.capabilities.canPlay)
-                    }
-                    control("Next Track", symbol: "forward.fill", .next, enabled: track.capabilities.canNext)
+                if !isNotch, showsVolume, let volume = track.options.volume {
+                    volumeControls(volume)
+                } else {
+                    transport(track)
                 }
-                .frame(maxWidth: .infinity)
-                .buttonStyle(.borderless)
-                .disabled(store.isSending)
             }
+            .frame(maxWidth: .infinity)
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(isPreview ? "Preview track" : "Current track")
+        .help(store.commandError ?? "")
+    }
+
+    private func header(_ track: MediaSnapshot) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(track.title)
+                    .font(.system(size: isNotch ? 12 : 13, weight: .bold))
+                    .lineLimit(1)
+                    .help(track.title)
+
+                let details = [track.artist, track.album].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " — ")
+                if !details.isEmpty {
+                    Text(details)
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .lineLimit(1)
+                        .help(details)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            if !isNotch, let favorite = track.options.favorite {
+                control(favorite ? "Remove Favorite" : "Favorite", symbol: favorite ? "heart.fill" : "heart",
+                        .setFavorite(!favorite), tint: favorite ? .pink : .white.opacity(0.84))
+                    .frame(width: 25)
+            }
+        }
     }
 
     private var artwork: some View {
-        let size: CGFloat = isNotch ? 86 : 92
+        let size: CGFloat = isNotch ? 86 : 100
         return ZStack {
-            Rectangle().fill(.quaternary)
+            Rectangle().fill(.white.opacity(0.12))
             if let image = artworkStore?.current?.image {
                 Image(decorative: image, scale: 1)
                     .resizable()
@@ -138,50 +127,117 @@ struct PlayerView: View {
             } else {
                 Image(systemName: "music.note")
                     .font(.title)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.white.opacity(0.62))
             }
         }
         .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .clipShape(RoundedRectangle(cornerRadius: isNotch ? 10 : 12))
     }
 
     private func timeline(_ track: MediaSnapshot, at time: ContinuousClock.Instant) -> some View {
         let anchor = TimelineAnchor(snapshot: track)
         let elapsed = anchor.elapsed(at: time)
         let remaining = anchor.remaining(at: time)
-        return VStack(spacing: 3) {
+        return VStack(spacing: 5) {
             HStack {
                 Text(Self.timeLabel(elapsed))
-                    .frame(minWidth: 42, alignment: .leading)
                     .accessibilityLabel("Elapsed, \(Self.timeLabel(elapsed))")
                 Spacer()
                 if let remaining {
                     Text("−\(Self.timeLabel(remaining))")
-                        .frame(minWidth: 42, alignment: .trailing)
                         .accessibilityLabel("Remaining, \(Self.timeLabel(remaining))")
                 }
             }
-            .font(.caption2.monospacedDigit())
-            .foregroundStyle(.secondary)
+            .font(.system(size: 10, weight: .semibold).monospacedDigit())
+            .foregroundStyle(.white.opacity(0.78))
 
             if let elapsed, let duration = track.durationSeconds {
-                ProgressView(value: elapsed, total: duration)
-                    .accessibilityLabel("Playback position")
+                let progress = elapsed / duration
+                GeometryReader { geometry in
+                    Capsule().fill(.white.opacity(0.23))
+                        .overlay(alignment: .leading) {
+                            Capsule().fill(.white)
+                                .frame(width: geometry.size.width * progress)
+                        }
+                }
+                .frame(height: 3)
+                .accessibilityLabel("Playback position")
+                .accessibilityValue(Text(progress, format: .percent.precision(.fractionLength(0))))
             }
         }
     }
 
-    private func control(_ title: String, symbol: String, _ command: MediaCommand, enabled: Bool) -> some View {
-        Button {
+    private func transport(_ track: MediaSnapshot) -> some View {
+        let primary = Color.white.opacity(0.94)
+        let secondary = Color.white.opacity(0.68)
+        return HStack(spacing: 2) {
+            if !isNotch, let shuffle = track.options.shuffle {
+                control(shuffle ? "Turn Shuffle Off" : "Turn Shuffle On", symbol: "shuffle",
+                        .setShuffle(!shuffle), tint: shuffle ? .orange : secondary)
+            }
+            control("Previous Track", symbol: "backward.fill", .previous, enabled: track.capabilities.canPrevious,
+                    tint: primary, size: 15)
+            if track.playback == .playing {
+                control("Pause", symbol: "pause.fill", .pause, enabled: track.capabilities.canPause, tint: primary, size: 18)
+            } else {
+                control("Play", symbol: "play.fill", .play, enabled: track.capabilities.canPlay, tint: primary, size: 18)
+            }
+            control("Next Track", symbol: "forward.fill", .next, enabled: track.capabilities.canNext,
+                    tint: primary, size: 15)
+            if !isNotch, let repeatMode = track.options.repeatMode {
+                let label = switch repeatMode {
+                case .off: "Repeat Off"
+                case .all: "Repeat All"
+                case .one: "Repeat One"
+                }
+                control(label, symbol: repeatMode == .one ? "repeat.1" : "repeat", .setRepeat(repeatMode.next),
+                        tint: repeatMode == .off ? secondary : .orange)
+            }
+            if !isNotch, let volume = track.options.volume {
+                symbolButton("Volume", symbol: volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill", tint: secondary) {
+                    showsVolume = true
+                }
+            }
+        }
+    }
+
+    private func volumeControls(_ volume: Int) -> some View {
+        HStack(spacing: 4) {
+            control("Lower Music Volume", symbol: "minus", .setVolume(volume - 5), enabled: volume > 0, tint: .white)
+            Text("\(volume)%")
+                .font(.system(size: 10, weight: .semibold).monospacedDigit())
+                .accessibilityLabel("Music volume \(volume) percent")
+            control("Raise Music Volume", symbol: "plus", .setVolume(volume + 5), enabled: volume < 100, tint: .white)
+            symbolButton("Back to Transport", symbol: "speaker.wave.2.fill", tint: .white.opacity(0.68)) {
+                showsVolume = false
+            }
+        }
+    }
+
+    private func control(
+        _ title: String, symbol: String, _ command: MediaCommand, enabled: Bool = true, tint: Color, size: CGFloat = 12
+    ) -> some View {
+        symbolButton(title, symbol: symbol, tint: tint, size: size) {
             Task { await store.send(command) }
-        } label: {
-            Label(title, systemImage: symbol)
-                .labelStyle(.iconOnly)
-                .frame(width: 28, height: 24)
+        }
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.4)
+    }
+
+    private func symbolButton(
+        _ title: String, symbol: String, tint: Color, size: CGFloat = 12, action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: size, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(maxWidth: .infinity)
+                .frame(height: 24)
                 .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
         .help(title)
-        .disabled(!enabled)
     }
 
     private static func timeLabel(_ seconds: Double?) -> String {
@@ -189,11 +245,6 @@ struct PlayerView: View {
         let minutes = whole / 60
         let remainder = whole % 60
         return "\(minutes):\(remainder < 10 ? "0" : "")\(remainder)"
-    }
-
-    private func openMusic() {
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: MusicProcess.bundleID) else { return }
-        NSWorkspace.shared.openApplication(at: url, configuration: .init())
     }
 }
 

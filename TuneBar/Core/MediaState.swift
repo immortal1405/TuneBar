@@ -17,6 +17,25 @@ struct MediaCapabilities: Decodable, Equatable, Sendable {
     let canSeek: Bool
 }
 
+enum MusicRepeat: Hashable, Sendable {
+    case off, all, one
+
+    var next: Self {
+        switch self {
+        case .off: .all
+        case .all: .one
+        case .one: .off
+        }
+    }
+}
+
+struct MusicOptions: Equatable, Sendable {
+    var shuffle: Bool?
+    var repeatMode: MusicRepeat?
+    var favorite: Bool?
+    var volume: Int?
+}
+
 struct MediaSnapshot: Equatable, Sendable {
     let identity: TrackIdentity
     let title: String
@@ -27,6 +46,7 @@ struct MediaSnapshot: Equatable, Sendable {
     let sampledAt: ContinuousClock.Instant
     let playback: PlaybackState
     let capabilities: MediaCapabilities
+    let options: MusicOptions
 
     init(
         identity: TrackIdentity,
@@ -37,7 +57,8 @@ struct MediaSnapshot: Equatable, Sendable {
         positionSeconds: Double?,
         sampledAt: ContinuousClock.Instant,
         playback: PlaybackState,
-        capabilities: MediaCapabilities
+        capabilities: MediaCapabilities,
+        options: MusicOptions = MusicOptions()
     ) {
         self.identity = identity
         self.title = title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Unknown track" : title
@@ -48,6 +69,7 @@ struct MediaSnapshot: Equatable, Sendable {
         self.sampledAt = sampledAt
         self.playback = playback
         self.capabilities = capabilities
+        self.options = options
     }
 
     var canSeek: Bool {
@@ -64,7 +86,8 @@ struct MediaSnapshot: Equatable, Sendable {
             positionSeconds: position,
             sampledAt: time,
             playback: playback,
-            capabilities: capabilities
+            capabilities: capabilities,
+            options: options
         )
     }
 }
@@ -83,6 +106,10 @@ enum ProviderState: Equatable, Sendable {
 enum MediaCommand: Sendable {
     case play, pause, previous, next
     case seek(seconds: Double)
+    case setShuffle(Bool)
+    case setRepeat(MusicRepeat)
+    case setFavorite(Bool)
+    case setVolume(Int)
 }
 
 protocol MediaProvider: Sendable {

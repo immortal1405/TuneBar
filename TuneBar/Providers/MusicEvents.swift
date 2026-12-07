@@ -111,6 +111,10 @@ private struct Transaction {
         case duration = 0x70447572       // pDur
         case persistentID = 0x70504953   // pPIS
         case rawArtwork = 0x70526177     // pRaw
+        case shuffle = 0x70536845        // pShE
+        case repeatMode = 0x70527074     // pRpt
+        case favorite = 0x704c6f76       // pLov
+        case volume = 0x70566f6c         // pVol
     }
 
     private let session: MusicSession
@@ -132,6 +136,12 @@ private struct Transaction {
         let playback = try playbackState()
         let position = try number(.position)
         let sampledAt = ContinuousClock.now
+        let options = MusicOptions(
+            shuffle: (try? field(.shuffle)?.coerce(toDescriptorType: DescType(typeBoolean)))?.booleanValue,
+            repeatMode: (try? field(.repeatMode)).flatMap { Self.repeatMode(for: $0.enumCodeValue) },
+            favorite: (try? field(.favorite, of: track)?.coerce(toDescriptorType: DescType(typeBoolean)))?.booleanValue,
+            volume: (try? field(.volume)?.coerce(toDescriptorType: DescType(typeSInt32))).map { Int($0.int32Value) }
+        )
         guard let after = try currentTrack(), track.data == after.data else {
             throw MusicEventError.trackChanged
         }
@@ -143,7 +153,8 @@ private struct Transaction {
             capabilities: MediaCapabilities(
                 canPlay: true, canPause: true, canNext: true, canPrevious: true,
                 canSeek: duration != nil && position != nil
-            )
+            ),
+            options: options
         )
     }
 
@@ -192,13 +203,50 @@ private struct Transaction {
             guard snapshot.canSeek, seconds.isFinite, let duration = snapshot.durationSeconds else {
                 throw MusicEventError.unsupported
             }
-            let event = makeEvent(class: AEEventClass(kAECoreSuite), id: AEEventID(kAESetData))
-            event.setParam(try property(.position), forKeyword: AEKeyword(keyDirectObject))
-            event.setParam(NSAppleEventDescriptor(double: min(max(seconds, 0), duration)), forKeyword: AEKeyword(keyAEData))
-            _ = try reply(to: event)
+            try set(.position, to: NSAppleEventDescriptor(double: min(max(seconds, 0), duration)))
+            return
+        case .setShuffle(let value):
+            guard snapshot.options.shuffle != nil else { throw MusicEventError.unsupported }
+            try set(.shuffle, to: NSAppleEventDescriptor(boolean: value))
+            return
+        case .setRepeat(let mode):
+            guard snapshot.options.repeatMode != nil else { throw MusicEventError.unsupported }
+            try set(.repeatMode, to: NSAppleEventDescriptor(enumCode: Self.repeatCode(for: mode)))
+            return
+        case .setFavorite(let value):
+            guard snapshot.options.favorite != nil,
+                  let track = try currentTrack(), try identity(of: track) == snapshot.identity else {
+                throw MusicEventError.trackChanged
+            }
+            try set(.favorite, to: NSAppleEventDescriptor(boolean: value), of: track)
+            return
+        case .setVolume(let value):
+            guard snapshot.options.volume != nil else { throw MusicEventError.unsupported }
+            try set(.volume, to: NSAppleEventDescriptor(int32: Int32(min(max(0, value), 100))))
             return
         }
         _ = try reply(to: makeEvent(class: 0x686f6f6b, id: eventID)) // hook
+    }
+
+    private static let repeatCodes: [MusicRepeat: DescType] = [
+        .off: 0x6b52704f, // kRpO
+        .one: 0x6b527031, // kRp1
+        .all: 0x6b416c6c, // kAll
+    ]
+
+    private static func repeatMode(for code: DescType) -> MusicRepeat? {
+        repeatCodes.first { $0.value == code }?.key
+    }
+
+    private static func repeatCode(for mode: MusicRepeat) -> DescType {
+        repeatCodes[mode, default: 0x6b52704f]
+    }
+
+    private func set(_ name: Property, to value: NSAppleEventDescriptor, of container: NSAppleEventDescriptor? = nil) throws {
+        let event = makeEvent(class: AEEventClass(kAECoreSuite), id: AEEventID(kAESetData))
+        event.setParam(try property(name, of: container), forKeyword: AEKeyword(keyDirectObject))
+        event.setParam(value, forKeyword: AEKeyword(keyAEData))
+        _ = try reply(to: event)
     }
 
     private func currentTrack() throws -> NSAppleEventDescriptor? {

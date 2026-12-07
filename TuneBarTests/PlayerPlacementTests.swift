@@ -26,20 +26,20 @@ struct PlayerPlacementTests {
     @Test
     func pointerActivationRecoversWhenTheStatusButtonFrameIsDisplaced() {
         let button = CGRect(x: 1160, y: 1074, width: 24, height: 38)
-        #expect(PlayerPlacement.anchorX(for: button, activationPoint: nil) == 1172)
-        #expect(PlayerPlacement.anchorX(for: button, activationPoint: CGPoint(x: 1164, y: 1092)) == 1172)
-        #expect(PlayerPlacement.anchorX(for: button, activationPoint: CGPoint(x: 1284, y: 1092)) == 1284)
+        #expect(PlayerPlacement.iconLeadingX(for: button, imageWidth: 18, activationPoint: nil) == 1163)
+        #expect(PlayerPlacement.iconLeadingX(for: button, imageWidth: 18, activationPoint: CGPoint(x: 1164, y: 1092)) == 1163)
+        #expect(PlayerPlacement.iconLeadingX(for: button, imageWidth: 18, activationPoint: CGPoint(x: 1284, y: 1092)) == 1275)
     }
 
     @Test
     func clickPanelUsesTheAnchorDisplayAndClampsToItsEdge() {
         let size = CGSize(width: 330, height: 174)
         let display = CGRect(x: -1200, y: 180, width: 1200, height: 800)
-        let centered = PlayerPlacement.click(centerX: -600, size: size, visibleFrame: display, menuBarBottom: 951)
-        let right = PlayerPlacement.click(centerX: -15, size: size, visibleFrame: display, menuBarBottom: 951)
+        let aligned = PlayerPlacement.click(leadingX: -600, size: size, visibleFrame: display, menuBarBottom: 951)
+        let right = PlayerPlacement.click(leadingX: -15, size: size, visibleFrame: display, menuBarBottom: 951)
 
-        #expect(centered.midX == -600)
-        #expect(centered.maxY == 945)
+        #expect(aligned.minX == -600)
+        #expect(aligned.maxY == 951)
         #expect(right.maxX == -6)
         #expect(display.contains(right))
     }
@@ -48,11 +48,11 @@ struct PlayerPlacementTests {
     func clickPanelClearsAnAutoHiddenMenuBar() {
         let display = CGRect(x: 0, y: 0, width: 1710, height: 1112)
         let frame = PlayerPlacement.click(
-            centerX: 1180, size: CGSize(width: 330, height: 174),
+            leadingX: 1180, size: CGSize(width: 330, height: 174),
             visibleFrame: display, menuBarBottom: 1075
         )
-        #expect(frame.midX == 1180)
-        #expect(frame.maxY == 1069)
+        #expect(frame.minX == 1180)
+        #expect(frame.maxY == 1075)
     }
 
     @Test

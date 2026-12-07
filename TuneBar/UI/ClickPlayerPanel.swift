@@ -3,22 +3,28 @@ import OSLog
 import SwiftUI
 
 enum PlayerPlacement {
-    static let clickSize = CGSize(width: 330, height: 190)
+    static let clickSize = CGSize(width: 330, height: 122)
 
-    static func anchorX(for buttonFrame: CGRect, activationPoint: CGPoint?) -> CGFloat {
-        guard let activationPoint, !buttonFrame.insetBy(dx: -4, dy: -4).contains(activationPoint) else {
-            return buttonFrame.midX
+    static func iconLeadingX(for buttonFrame: CGRect, imageWidth: CGFloat, activationPoint: CGPoint?) -> CGFloat {
+        let center: CGFloat
+        if let activationPoint, !buttonFrame.insetBy(dx: -4, dy: -4).contains(activationPoint) {
+            center = activationPoint.x
+        } else {
+            center = buttonFrame.midX
         }
-        return activationPoint.x
+        return center - imageWidth / 2
     }
 
-    static func click(centerX: CGFloat, size: CGSize, visibleFrame: CGRect, menuBarBottom: CGFloat) -> CGRect {
+    static func click(leadingX: CGFloat, size: CGSize, visibleFrame: CGRect, menuBarBottom: CGFloat) -> CGRect {
+        frame(leadingX: leadingX, top: min(visibleFrame.maxY, menuBarBottom), size: size, visibleFrame: visibleFrame)
+    }
+
+    static func frame(leadingX: CGFloat, top: CGFloat, size: CGSize, visibleFrame: CGRect) -> CGRect {
         let margin: CGFloat = 6
         let left = visibleFrame.minX + margin
         let right = visibleFrame.maxX - margin - size.width
-        let x = max(left, min(centerX - size.width / 2, right))
-        let top = min(visibleFrame.maxY, menuBarBottom)
-        return CGRect(x: x, y: top - margin - size.height, width: size.width, height: size.height)
+        let x = max(left, min(leadingX, right))
+        return CGRect(x: x, y: top - size.height, width: size.width, height: size.height)
     }
 }
 
@@ -41,18 +47,19 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
         let anchorFrame = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
         let clickedScreen = activationPoint.flatMap { point in NSScreen.screens.first { $0.frame.contains(point) } }
         guard let screen = clickedScreen ?? buttonWindow.screen else { return }
-        let anchorX = PlayerPlacement.anchorX(for: anchorFrame, activationPoint: activationPoint)
+        let anchorX = PlayerPlacement.iconLeadingX(
+            for: anchorFrame, imageWidth: button.image?.size.width ?? anchorFrame.width, activationPoint: activationPoint
+        )
         let size = PlayerPlacement.clickSize
         let menuBarBottom = screen.frame.maxY - max(screen.safeAreaInsets.top, NSStatusBar.system.thickness)
         let frame = PlayerPlacement.click(
-            centerX: anchorX, size: size, visibleFrame: screen.visibleFrame, menuBarBottom: menuBarBottom
+            leadingX: anchorX, size: size, visibleFrame: screen.visibleFrame, menuBarBottom: menuBarBottom
         )
         let window = Window(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
         window.contentView = NSHostingView(rootView: content
             .frame(width: size.width, height: size.height)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
-            .clipShape(RoundedRectangle(cornerRadius: 16)))
+            .clipShape(RoundedRectangle(cornerRadius: 15)))
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = true
@@ -68,8 +75,8 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
         window.makeKeyAndOrderFront(nil)
         installMonitors()
         let gap = min(menuBarBottom, screen.visibleFrame.maxY) - window.frame.maxY
-        let offset = window.frame.midX - anchorX
-        logger.notice("Click player opened. Gap: \(gap, privacy: .public) pt. Horizontal offset: \(offset, privacy: .public) pt.")
+        let offset = window.frame.minX - anchorX
+        logger.notice("Click player opened. Gap: \(gap, privacy: .public) pt. Left-edge offset: \(offset, privacy: .public) pt.")
     }
 
     func dismiss() {

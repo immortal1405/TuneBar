@@ -62,7 +62,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             button.setAccessibilityLabel(label)
             button.toolTip = label
             button.target = self
-            button.action = #selector(toggleClickPlayer)
+            button.action = #selector(statusItemClicked)
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
         statusItem = item
         updateStatusImage(nil)
@@ -104,7 +105,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         store = MediaStore(provider: provider, initial: initial)
     }
 
-    @objc private func toggleClickPlayer() {
+    @objc private func statusItemClicked() {
+        if NSApp.currentEvent?.type == .rightMouseUp {
+            showStatusMenu()
+            return
+        }
         if clickPanel.isVisible {
             clickPanel.dismiss()
             return
@@ -122,8 +127,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     private func playerView(store: MediaStore, isNotch: Bool = false) -> PlayerView {
         PlayerView(
             store: store,
-            openSettings: { [weak self] in self?.showSettings() },
-            quit: { NSApp.terminate(nil) },
             isPreview: previewProvider != nil,
             retry: { [weak self] in self?.musicProvider?.retry() },
             artworkStore: artworkStore,
@@ -131,7 +134,25 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         )
     }
 
-    private func showSettings() {
+    private func showStatusMenu() {
+        clickPanel.dismiss()
+        guard let button = statusItem?.button else { return }
+        let menu = NSMenu()
+        menu.addItem(withTitle: "Open Music", action: #selector(openMusic), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: "").target = self
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Quit TuneBar", action: #selector(quit), keyEquivalent: "").target = self
+        menu.popUp(positioning: nil, at: CGPoint(x: button.bounds.minX, y: button.bounds.maxY), in: button)
+    }
+
+    @objc private func openMusic() {
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: MusicProcess.bundleID) else { return }
+        NSWorkspace.shared.openApplication(at: url, configuration: .init())
+    }
+
+    @objc private func quit() { NSApp.terminate(nil) }
+
+    @objc private func showSettings() {
         clickPanel.dismiss()
         guard let store else { return }
         if settingsWindow == nil {
