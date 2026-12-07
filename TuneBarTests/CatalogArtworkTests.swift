@@ -25,5 +25,18 @@ struct CatalogArtworkTests {
             "44444444-0000-0000-0000-000000000000",
             "11111111-0000-0000-0000-000000000000"
         ])
+        #expect(try CatalogArtwork.matchingReleases(in: payload, artist: "Example Band", album: "Test Album - Single") == releases)
+    }
+
+    @Test
+    func storefrontRequiresTheSameSongArtistAndEdition() throws {
+        let payload = Data("""
+        {"results":[
+          {"trackName":"Track","artistName":"Artist","collectionName":"Different Album","artworkUrl100":"https://is1.mzstatic.com/wrong.jpg"},
+          {"trackName":"Track","artistName":"Artist","collectionName":"Track - Single","artworkUrl100":"https://is1.mzstatic.com/right.jpg"}
+        ]}
+        """.utf8)
+        let artwork = try CatalogArtwork.matchingStorefrontArtwork(in: payload, artist: "Artist", album: "Track - Single", title: "Track")
+        #expect(artwork?.lastPathComponent == "right.jpg")
     }
 }

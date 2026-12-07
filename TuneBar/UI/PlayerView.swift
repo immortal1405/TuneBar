@@ -23,7 +23,7 @@ struct PlayerView: View {
                 idleView
             }
         }
-        .padding(12)
+        .padding(isNotch ? 12 : 16)
         .frame(width: size.width, height: size.height, alignment: .leading)
         .foregroundStyle(.white)
         .onChange(of: store.state.snapshot?.identity) { _, _ in
@@ -104,7 +104,7 @@ struct PlayerView: View {
     }
 
     private func trackView(_ track: MediaSnapshot) -> some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 10) {
             trackDetails(track)
             if !isNotch, let openOutputMenu {
                 Divider().overlay(.white.opacity(0.08))
@@ -125,11 +125,11 @@ struct PlayerView: View {
     }
 
     private func trackDetails(_ track: MediaSnapshot) -> some View {
-        HStack(spacing: isNotch ? 12 : 15) {
+        HStack(spacing: isNotch ? 12 : 20) {
             artwork
                 .accessibilityHidden(true)
 
-            VStack(alignment: .leading, spacing: isNotch ? 6 : 7) {
+            VStack(alignment: .leading, spacing: isNotch ? 6 : 11) {
                 header(track)
 
                 if track.playback == .playing {
@@ -150,15 +150,11 @@ struct PlayerView: View {
         HStack(alignment: .top, spacing: 6) {
             VStack(alignment: .leading, spacing: 2) {
                 ScrollingTrackText(value: track.title, font: .system(size: isNotch ? 12 : 15, weight: .semibold))
-                if let artist = track.artist, !artist.isEmpty {
-                    ScrollingTrackText(value: artist, font: .system(size: isNotch ? 10 : 12, weight: .medium))
+                let details = [track.artist, isNotch ? nil : track.album]
+                    .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                if !details.isEmpty {
+                    ScrollingTrackText(value: details, font: .system(size: isNotch ? 10 : 12, weight: .medium))
                         .foregroundStyle(.white.opacity(0.75))
-                }
-                if !isNotch, let album = track.album, !album.isEmpty {
-                    Text(album)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.white.opacity(0.63))
-                        .lineLimit(1)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -174,7 +170,7 @@ struct PlayerView: View {
     }
 
     private var artwork: some View {
-        let size: CGFloat = isNotch ? 86 : 114
+        let size: CGFloat = isNotch ? 86 : 140
         let shape = RoundedRectangle(cornerRadius: isNotch ? 10 : 13)
         return ZStack {
             shape.fill(.ultraThinMaterial)

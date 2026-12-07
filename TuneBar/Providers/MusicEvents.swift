@@ -65,6 +65,7 @@ protocol MusicEvents: Sendable {
 
 final class NativeMusicEvents: MusicEvents, Sendable {
     private let queue = DispatchQueue(label: "local.tunebar.music-events", qos: .userInitiated)
+    private let artworkQueue = DispatchQueue(label: "local.tunebar.music-artwork", qos: .utility)
 
     func requestConsent(for session: MusicSession) async throws {
         try await onQueue {
@@ -82,7 +83,7 @@ final class NativeMusicEvents: MusicEvents, Sendable {
     }
 
     func artwork(for track: TrackIdentity, session: MusicSession) async throws -> Data? {
-        try await onQueue { try Transaction(session: session).artwork(for: track) }
+        try await onQueue(artworkQueue) { try Transaction(session: session).artwork(for: track) }
     }
 
     func send(_ command: MediaCommand, track: TrackIdentity, session: MusicSession) async throws {
@@ -93,9 +94,11 @@ final class NativeMusicEvents: MusicEvents, Sendable {
         try await onQueue { try Transaction(session: session).outputs() }
     }
 
-    private func onQueue<Value: Sendable>(_ work: @escaping @Sendable () throws -> Value) async throws -> Value {
+    private func onQueue<Value: Sendable>(
+        _ target: DispatchQueue? = nil, _ work: @escaping @Sendable () throws -> Value
+    ) async throws -> Value {
         try await withCheckedThrowingContinuation { continuation in
-            queue.async { continuation.resume(with: Result(catching: work)) }
+            (target ?? queue).async { continuation.resume(with: Result(catching: work)) }
         }
     }
 }
@@ -144,9 +147,6 @@ private struct Transaction {
         let album = try field(.album, of: track)?.stringValue
         let duration = try number(.duration, of: track)
         let identity = try identity(of: track)
-        let playback = try playbackState()
-        let position = try number(.position)
-        let sampledAt = ContinuousClock.now
         let playlist = try? field(.currentPlaylist)
         let repeatMode = (try? field(.repeatMode)).flatMap { Self.repeatMode(for: $0.enumCodeValue) }
         let options = MusicOptions(
@@ -154,6 +154,9 @@ private struct Transaction {
             repeatMode: Self.availableRepeatMode(repeatMode, hasPlaylist: playlist != nil),
             favorite: (try? field(.favorite, of: track)?.coerce(toDescriptorType: DescType(typeBoolean)))?.booleanValue
         )
+        let playback = try playbackState()
+        let position = try number(.position)
+        let sampledAt = ContinuousClock.now
         guard let after = try currentTrack(), track.data == after.data else {
             throw MusicEventError.trackChanged
         }

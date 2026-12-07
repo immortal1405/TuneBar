@@ -70,7 +70,7 @@ final class MusicMediaProvider: MediaProvider {
         musicHint = DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name("com.apple.Music.playerInfo"), object: nil, queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.scheduleRefresh(after: .milliseconds(175)) }
+            Task { @MainActor in self?.scheduleRefresh(after: .milliseconds(40)) }
         }
         setProcess(MusicProcess.running)
     }
@@ -236,6 +236,10 @@ final class MusicMediaProvider: MediaProvider {
                     retrySoon = true
                 } else {
                     self.emptyReads = 0
+                    if let snapshot {
+                        let previous = self.state.snapshot
+                        retrySoon = previous?.identity != snapshot.identity || previous?.playback != snapshot.playback
+                    }
                     self.publish(snapshot.map(ProviderState.ready) ?? .noTrack)
                 }
             case .failure(let error):
@@ -251,8 +255,8 @@ final class MusicMediaProvider: MediaProvider {
     private var refreshInterval: Duration {
         if failures == 1 && state.snapshot != nil { return .milliseconds(175) }
         if failures > 0 { return .seconds(3 * (1 << min(failures - 1, 3))) }
-        if state.snapshot?.playback == .playing { return isExpanded ? .milliseconds(1_500) : .seconds(3) }
-        return isExpanded ? .seconds(3) : .seconds(5)
+        if isExpanded { return .milliseconds(650) }
+        return state.snapshot?.playback == .playing ? .seconds(3) : .seconds(5)
     }
 
     private func accept(_ error: any Error) {

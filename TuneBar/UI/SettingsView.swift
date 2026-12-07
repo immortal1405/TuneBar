@@ -18,7 +18,7 @@ struct SettingsView: View {
             if scenarios.isEmpty {
                 Toggle("Look up missing album covers", isOn: $catalogLookupEnabled)
                     .onChange(of: catalogLookupEnabled) { _, enabled in onCatalogLookupChange(enabled) }
-                Text("When Music supplies no cover, send the album and artist names to MusicBrainz and load the matching image from Cover Art Archive.")
+                Text("When Music supplies no cover, look up the song, artist, and album in Apple’s catalog or MusicBrainz and Cover Art Archive.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

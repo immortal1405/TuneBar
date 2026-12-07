@@ -4,7 +4,7 @@ import QuartzCore
 import SwiftUI
 
 enum PlayerPlacement {
-    static let clickSize = CGSize(width: 372, height: 188)
+    static let clickSize = CGSize(width: 428, height: 218)
 
     static func resizing(_ panel: CGRect, toHeight height: CGFloat) -> CGRect {
         CGRect(x: panel.minX, y: panel.maxY - height, width: panel.width, height: height)

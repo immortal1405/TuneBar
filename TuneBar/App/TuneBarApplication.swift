@@ -48,7 +48,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
         store?.onTrackChange = { [weak self] track in
             let snapshot = self?.store?.state.snapshot
-            self?.artworkStore?.update(to: track, artist: snapshot?.artist, album: snapshot?.album)
+            self?.artworkStore?.update(to: track, artist: snapshot?.artist, album: snapshot?.album, title: snapshot?.title)
             self?.notchPanel.setTrackReady(track != nil)
             if self?.outputPicker.isPresented == true { self?.closeOutputPicker() }
         }

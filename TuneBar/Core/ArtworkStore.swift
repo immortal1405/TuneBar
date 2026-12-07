@@ -24,6 +24,7 @@ final class ArtworkStore {
     private var track: TrackIdentity?
     private var artist: String?
     private var album: String?
+    private var title: String?
     private var displayingCatalogCover = false
     private var allowsCatalog = UserDefaults.standard.bool(forKey: CatalogArtwork.preferenceKey)
 
@@ -33,11 +34,12 @@ final class ArtworkStore {
         cache.totalCostLimit = 8 * 1_024 * 1_024
     }
 
-    func update(to track: TrackIdentity?, artist: String? = nil, album: String? = nil) {
+    func update(to track: TrackIdentity?, artist: String? = nil, album: String? = nil, title: String? = nil) {
         guard self.track != track else { return }
         self.track = track
         self.artist = artist
         self.album = album
+        self.title = title
         reload()
     }
 
@@ -74,6 +76,7 @@ final class ArtworkStore {
         state = .loading
         setCurrent(releaseKey.flatMap { cache.object(forKey: $0)?.artwork })
         let metadata = (artist, album)
+        let title = self.title
         let lookupOnline = allowsCatalog
         task = Task { [weak self, provider, catalog] in
             var onlineTask: Task<Void, Never>?
@@ -107,7 +110,7 @@ final class ArtworkStore {
                         let artwork: TrackArtwork?
                         if let entry = self?.cache.object(forKey: catalogKey) {
                             artwork = entry.artwork
-                        } else if let data = try? await catalog.cover(artist: artist, album: album) {
+                        } else if let data = try? await catalog.cover(artist: artist, album: album, title: title) {
                             artwork = await Self.decode(data)
                         } else {
                             artwork = nil
@@ -117,7 +120,7 @@ final class ArtworkStore {
                         self.cacheArtwork(artwork, for: catalogKey)
                         self.displayingCatalogCover = true
                         self.setCurrent(artwork)
-                        self.logger.notice("Displayed an artwork fallback from Cover Art Archive.")
+                        self.logger.notice("Displayed a catalog artwork fallback.")
                     }
                 }
             }
