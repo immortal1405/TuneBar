@@ -1,9 +1,10 @@
 import AppKit
 import OSLog
+import QuartzCore
 import SwiftUI
 
 enum PlayerPlacement {
-    static let clickSize = CGSize(width: 356, height: 136)
+    static let clickSize = CGSize(width: 356, height: 146)
 
     static func resizing(_ panel: CGRect, toHeight height: CGFloat) -> CGRect {
         CGRect(x: panel.minX, y: panel.maxY - height, width: panel.width, height: height)
@@ -65,7 +66,7 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
         )
         let window = Window(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
-        let host = NSHostingView(rootView: content)
+        let host = NSHostingView(rootView: PlayerPresentation(content: content))
         host.sizingOptions = []
         window.contentView = host
         window.isOpaque = false
@@ -96,7 +97,18 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
         self.window = nil
         anchor = nil
         window.delegate = nil
-        window.close()
+        if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            window.close()
+        } else {
+            window.ignoresMouseEvents = true
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.14
+                context.timingFunction = CAMediaTimingFunction(name: .easeOut)
+                window.animator().alphaValue = 0
+            } completionHandler: {
+                Task { @MainActor in window.close() }
+            }
+        }
         onVisibilityChange(false)
         logger.notice("Click player dismissed.")
     }
@@ -140,5 +152,22 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
             if buttonFrame.contains(point) { return }
         }
         dismiss()
+    }
+}
+
+private struct PlayerPresentation<Content: View>: View {
+    let content: Content
+    @State private var visible = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        content
+            .scaleEffect(visible || reduceMotion ? 1 : 0.96, anchor: .topLeading)
+            .opacity(visible || reduceMotion ? 1 : 0)
+            .onAppear {
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.21)) {
+                    visible = true
+                }
+            }
     }
 }

@@ -55,7 +55,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         store?.onPlaybackChange = { [weak self] playback in self?.updateStatusPlayback(playback) }
         clickPanel.onVisibilityChange = { [weak self] visible in
             guard let self else { return }
-            self.statusSelection.isHidden = !visible
+            self.statusSelection.panelOpen = visible
             if !visible { self.closeOutputPicker() }
             self.notchPanel.setClickPlayerOpen(visible)
             self.musicProvider?.setExpanded(visible)
@@ -358,12 +358,17 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
 @MainActor
 private final class StatusSelectionView: NSView {
+    var panelOpen = false { didSet { updateHighlight() } }
+    private var hovered = false
+    private var tracking: NSTrackingArea?
+
     init() {
         super.init(frame: .zero)
         wantsLayer = true
         layer?.cornerRadius = 13.5
         layer?.borderWidth = 0.75
-        isHidden = true
+        layer?.opacity = 0
+        layer?.transform = CATransform3DMakeScale(0.8, 1, 1)
         setAccessibilityElement(false)
     }
 
@@ -376,6 +381,54 @@ private final class StatusSelectionView: NSView {
         let foreground = NSColor.labelColor
         layer?.backgroundColor = foreground.withAlphaComponent(0.12).cgColor
         layer?.borderColor = foreground.withAlphaComponent(0.18).cgColor
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let area = NSTrackingArea(rect: .zero, options: [.inVisibleRect, .activeAlways, .mouseEnteredAndExited],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        tracking = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        updateHighlight()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        updateHighlight()
+    }
+
+    private func updateHighlight() {
+        guard let layer else { return }
+        let opacity: Float = panelOpen ? 1 : hovered ? 0.72 : 0
+        let scale = CATransform3DMakeScale(panelOpen || hovered ? 1 : 0.8, 1, 1)
+        let previous = layer.presentation() ?? layer
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = previous.opacity
+        fade.toValue = opacity
+        let expand = CABasicAnimation(keyPath: "transform")
+        expand.fromValue = previous.transform
+        expand.toValue = scale
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.opacity = opacity
+        layer.transform = scale
+        CATransaction.commit()
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            let motion = CAAnimationGroup()
+            motion.duration = 0.19
+            motion.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            fade.duration = motion.duration
+            expand.duration = motion.duration
+            motion.animations = [fade, expand]
+            layer.add(motion, forKey: "selection")
+        } else {
+            layer.removeAnimation(forKey: "selection")
+        }
     }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }

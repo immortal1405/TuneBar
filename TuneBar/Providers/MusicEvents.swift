@@ -111,6 +111,7 @@ private struct Transaction {
         case album = 0x70416c62          // pAlb
         case duration = 0x70447572       // pDur
         case persistentID = 0x70504953   // pPIS
+        case databaseID = 0x70444944     // pDID
         case rawArtwork = 0x70526177     // pRaw
         case pictureArtwork = 0x70504354 // pPCT
         case currentPlaylist = 0x70506c61 // pPla
@@ -205,6 +206,8 @@ private struct Transaction {
         let persistentID = try field(.persistentID, of: track)?.stringValue
         if let persistentID, !persistentID.isEmpty, persistentID.contains(where: { $0 != "0" }) {
             itemKey = "music:\(persistentID)"
+        } else if let databaseID = try? field(.databaseID, of: track)?.int32Value, databaseID > 0 {
+            itemKey = "database:\(databaseID)"
         } else {
             itemKey = "specifier:\(track.data.base64EncodedString())"
         }

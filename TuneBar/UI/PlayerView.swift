@@ -9,6 +9,9 @@ struct PlayerView: View {
     var openOutputMenu: (() -> Void)?
     var outputPicker: OutputPickerState?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var seekPreview: Double?
+    @State private var seekTrack: TrackIdentity?
+    @State private var seekHovered = false
 
     var body: some View {
         let size = isNotch ? NotchPlacement.panelSize : PlayerPlacement.clickSize
@@ -19,9 +22,13 @@ struct PlayerView: View {
                 idleView
             }
         }
-        .padding(isNotch ? 12 : 12)
+        .padding(12)
         .frame(width: size.width, height: size.height, alignment: .leading)
         .foregroundStyle(.white)
+        .onChange(of: store.state.snapshot?.identity) { _, _ in
+            seekPreview = nil
+            seekTrack = nil
+        }
         .background {
             if !isNotch {
                 background
@@ -46,8 +53,30 @@ struct PlayerView: View {
 
     private var background: some View {
         let tint = artworkStore?.tint
-        return PlayerArtworkPalette(tint: tint).background
+        return ZStack {
+            PlayerArtworkPalette(tint: tint).background.opacity(0.94)
+            if let image = artworkStore?.current?.image {
+                GeometryReader { geometry in
+                    Image(decorative: image, scale: 1)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                        .clipped()
+                        .blur(radius: 28)
+                        .saturation(0.65)
+                        .opacity(0.23)
+                }
+                .clipped()
+                .id(artworkStore?.displayedTrack)
+                .transition(.opacity)
+            }
+        }
+            .background { Rectangle().fill(.ultraThinMaterial).environment(\.colorScheme, .dark) }
+            .overlay {
+                RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.12), lineWidth: 1)
+            }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.4), value: tint)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: artworkStore?.displayedTrack)
     }
 
     private var idleView: some View {
@@ -79,7 +108,7 @@ struct PlayerView: View {
                 header(track)
 
                 if track.playback == .playing {
-                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    TimelineView(.periodic(from: .now, by: reduceMotion ? 1 : 0.2)) { _ in
                         timeline(track, at: .now)
                     }
                 } else {
@@ -98,12 +127,16 @@ struct PlayerView: View {
     private func header(_ track: MediaSnapshot) -> some View {
         HStack(alignment: .top, spacing: 6) {
             VStack(alignment: .leading, spacing: 2) {
-                ScrollingTrackText(value: track.title, font: .system(size: isNotch ? 12 : 13, weight: .bold))
-
-                let details = [track.artist, track.album].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " — ")
-                if !details.isEmpty {
-                    ScrollingTrackText(value: details, font: .system(size: 10, weight: .medium))
+                ScrollingTrackText(value: track.title, font: .system(size: isNotch ? 12 : 15, weight: .semibold))
+                if let artist = track.artist, !artist.isEmpty {
+                    ScrollingTrackText(value: artist, font: .system(size: isNotch ? 10 : 12, weight: .medium))
                         .foregroundStyle(.white.opacity(0.75))
+                }
+                if !isNotch, let album = track.album, !album.isEmpty {
+                    Text(album)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.white.opacity(0.56))
+                        .lineLimit(1)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -119,9 +152,13 @@ struct PlayerView: View {
     }
 
     private var artwork: some View {
-        let size: CGFloat = isNotch ? 86 : 110
+        let size: CGFloat = isNotch ? 86 : 114
+        let shape = RoundedRectangle(cornerRadius: isNotch ? 10 : 13)
         return ZStack {
-            Rectangle().fill(.white.opacity(0.12))
+            shape.fill(.ultraThinMaterial)
+                .environment(\.colorScheme, .dark)
+            LinearGradient(colors: [.white.opacity(0.15), .clear, .black.opacity(0.35)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
             if let image = artworkStore?.current?.image {
                 Image(decorative: image, scale: 1)
                     .resizable()
@@ -130,20 +167,26 @@ struct PlayerView: View {
                     .transition(.opacity)
             } else {
                 Image(systemName: "music.note")
-                    .font(.title)
-                    .foregroundStyle(.white.opacity(0.62))
+                    .font(.system(size: 28, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.7))
+                    .symbolEffect(.pulse, options: .repeating,
+                                  isActive: !reduceMotion && artworkStore?.state == .loading)
             }
         }
         .frame(width: size, height: size)
-        .clipShape(RoundedRectangle(cornerRadius: isNotch ? 10 : 12))
+        .clipShape(shape)
+        .overlay { shape.strokeBorder(.white.opacity(0.14), lineWidth: 1) }
+        .shadow(color: .black.opacity(0.32), radius: 6, y: 3)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: artworkStore?.displayedTrack)
     }
 
     private func timeline(_ track: MediaSnapshot, at time: ContinuousClock.Instant) -> some View {
         let anchor = TimelineAnchor(snapshot: track)
-        let elapsed = anchor.elapsed(at: time)
-        let remaining = anchor.remaining(at: time)
-        return VStack(spacing: 5) {
+        let preview = seekTrack == track.identity ? seekPreview : nil
+        let elapsed = preview ?? anchor.elapsed(at: time)
+        let remaining = preview.flatMap { seconds in track.durationSeconds.map { max(0, $0 - seconds) } }
+            ?? anchor.remaining(at: time)
+        return VStack(spacing: 2) {
             HStack {
                 Text(Self.timeLabel(elapsed))
                     .accessibilityLabel("Elapsed, \(Self.timeLabel(elapsed))")
@@ -158,17 +201,56 @@ struct PlayerView: View {
 
             if let elapsed, let duration = track.durationSeconds {
                 let progress = elapsed / duration
-                GeometryReader { geometry in
-                    Capsule().fill(.white.opacity(0.23))
-                        .overlay(alignment: .leading) {
-                            Capsule().fill(.white)
-                                .frame(width: geometry.size.width * progress)
-                        }
-                }
-                .frame(height: 3)
-                .accessibilityLabel("Playback position")
-                .accessibilityValue(Text(progress, format: .percent.precision(.fractionLength(0))))
+                progressBar(progress, duration: duration, track: track)
+                    .id(track.identity)
             }
+        }
+    }
+
+    private func progressBar(_ progress: Double, duration: Double, track: MediaSnapshot) -> some View {
+        GeometryReader { geometry in
+            let accent = PlayerArtworkPalette(tint: artworkStore?.tint).accent
+            let width = geometry.size.width
+            let thumb = seekHovered || seekPreview != nil
+            ZStack(alignment: .leading) {
+                Capsule().fill(.white.opacity(0.22))
+                    .frame(height: 3)
+                Capsule().fill(accent)
+                    .frame(width: width * progress, height: 3)
+                    .shadow(color: accent.opacity(0.4), radius: 2)
+                    .animation(reduceMotion || seekPreview != nil ? nil : .linear(duration: 0.2), value: progress)
+                if track.canSeek {
+                    Circle().fill(accent)
+                        .frame(width: thumb ? 8 : 5, height: thumb ? 8 : 5)
+                        .offset(x: max(0, min(width - 8, width * progress - 4)))
+                        .animation(reduceMotion || seekPreview != nil ? nil : .linear(duration: 0.2), value: progress)
+                }
+            }
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onHover { seekHovered = $0 }
+            .gesture(DragGesture(minimumDistance: 0)
+                .onChanged { value in
+                    if seekTrack == nil { seekTrack = track.identity }
+                    guard seekTrack == track.identity, width > 0 else { return }
+                    seekPreview = max(0, min(1, value.location.x / width)) * duration
+                }
+                .onEnded { _ in
+                    if let target = seekPreview, let identity = seekTrack {
+                        Task { await store.send(.seek(seconds: target), expectedTrack: identity) }
+                    }
+                    seekPreview = nil
+                    seekTrack = nil
+                }, isEnabled: track.canSeek)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: thumb)
+        }
+        .frame(height: 10)
+        .accessibilityLabel("Playback position")
+        .accessibilityValue(Text(progress, format: .percent.precision(.fractionLength(0))))
+        .accessibilityAdjustableAction { direction in
+            guard track.canSeek else { return }
+            let target = duration * progress + (direction == .increment ? 5 : -5)
+            Task { await store.send(.seek(seconds: max(0, min(duration, target))), expectedTrack: track.identity) }
         }
     }
 
@@ -293,15 +375,19 @@ struct PlayerArtworkPalette {
 private struct PlayerPressStyle: ButtonStyle {
     let showsBackground: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var hovered = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed && !reduceMotion ? 0.90 : 1)
+            .opacity(hovered && !showsBackground ? 0.8 : 1)
             .background {
-                if showsBackground && configuration.isPressed {
-                    Circle().fill(.white.opacity(0.14))
+                if showsBackground && (configuration.isPressed || hovered) {
+                    Circle().fill(.white.opacity(configuration.isPressed ? 0.14 : 0.08))
                 }
             }
+            .onHover { hovered = $0 }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered)
             .animation(reduceMotion ? nil : .easeOut(duration: configuration.isPressed ? 0.07 : 0.15),
                        value: configuration.isPressed)
     }
