@@ -5,6 +5,7 @@ struct NotchPlacement: Equatable {
     static let panelSize = CGSize(width: 314, height: 128)
     let trigger: CGRect
     let panel: CGRect
+    let notchWidth: CGFloat
 
     init?(screen: CGRect, visible: CGRect, topInset: CGFloat, left: CGRect?, right: CGRect?) {
         guard topInset > 0, let left, let right, !left.isEmpty, !right.isEmpty,
@@ -13,11 +14,12 @@ struct NotchPlacement: Equatable {
         // Suppress hover when the menu bar is hidden and its area belongs to the active Space.
         guard visible.maxY <= safeTop + 2 else { return nil }
         let center = (left.maxX + right.minX) / 2
+        notchWidth = right.minX - left.maxX
         let reachBelow: CGFloat = 36
         trigger = CGRect(x: left.maxX - 4, y: safeTop - reachBelow,
-                         width: right.minX - left.maxX + 8, height: topInset + reachBelow)
+                         width: notchWidth + 8, height: topInset + reachBelow)
         panel = PlayerPlacement.frame(
-            leadingX: center - Self.panelSize.width / 2, top: min(visible.maxY, safeTop) - 6,
+            leadingX: center - Self.panelSize.width / 2, top: safeTop,
             size: Self.panelSize, visibleFrame: visible
         )
     }
@@ -43,6 +45,7 @@ final class NotchPlayerPanel {
     }
 
     private var timer: Timer?
+    private var lastPointer: CGPoint?
     private var window: Window?
     private var pending: (placement: NotchPlacement, enteredAt: ContinuousClock.Instant)?
     private var shownAt: NotchPlacement?
@@ -80,6 +83,7 @@ final class NotchPlayerPanel {
 
     func resetContext() {
         blockedUntilExit = true
+        lastPointer = nil
         hide()
         updateSampling()
     }
@@ -89,20 +93,24 @@ final class NotchPlayerPanel {
               NSScreen.screens.contains(where: { $0.safeAreaInsets.top > 0 }) else {
             timer?.invalidate()
             timer = nil
+            lastPointer = nil
             hide()
             return
         }
         guard timer == nil else { return }
-        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 0.032, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.samplePointer() }
         }
         self.timer = timer
-        timer.tolerance = 0.02
+        timer.tolerance = 0.004
         RunLoop.main.add(timer, forMode: .common)
+        samplePointer()
     }
 
     private func samplePointer() {
         let pointer = NSEvent.mouseLocation
+        guard pointer != lastPointer || pending != nil || leftAt != nil else { return }
+        lastPointer = pointer
         movePointer(to: pointer, over: Self.placement(at: pointer), at: .now)
     }
 
@@ -111,7 +119,7 @@ final class NotchPlayerPanel {
             if shownAt.trigger.contains(pointer) || shownAt.panel.contains(pointer) {
                 leftAt = nil
             } else if let leftAt {
-                if leftAt.duration(to: now) >= .milliseconds(350) { hide() }
+                if leftAt.duration(to: now) >= .milliseconds(165) { hide() }
             } else {
                 leftAt = now
             }
@@ -125,7 +133,7 @@ final class NotchPlayerPanel {
         }
         guard !blockedUntilExit else { return }
         if let pending, pending.placement == placement {
-            if pending.enteredAt.duration(to: now) >= .milliseconds(200) { show(at: placement) }
+            if pending.enteredAt.duration(to: now) >= .milliseconds(65) { show(at: placement) }
         } else {
             pending = (placement, now)
         }
@@ -141,12 +149,13 @@ final class NotchPlayerPanel {
 
     private func show(at placement: NotchPlacement) {
         guard let content = content?() else { return }
+        let surface = NotchSurface(notchWidth: placement.notchWidth)
         let window = Window(contentRect: placement.panel, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
         window.contentView = NSHostingView(rootView: content
             .environment(\.colorScheme, .dark)
-            .background(.black, in: RoundedRectangle(cornerRadius: 19))
-            .clipShape(RoundedRectangle(cornerRadius: 19)))
+            .background(.black, in: surface)
+            .clipShape(surface))
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = true
@@ -172,5 +181,35 @@ final class NotchPlayerPanel {
         self.window = nil
         window.close()
         onVisibilityChange(false)
+    }
+}
+
+private struct NotchSurface: Shape {
+    let notchWidth: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let seam = min(notchWidth / 2, rect.width / 2)
+        let left = rect.midX - seam
+        let right = rect.midX + seam
+        let shoulder = rect.minY + 13
+        let radius: CGFloat = 19
+        var path = Path()
+        path.move(to: CGPoint(x: left, y: rect.minY))
+        path.addLine(to: CGPoint(x: right, y: rect.minY))
+        path.addCurve(to: CGPoint(x: rect.maxX, y: shoulder),
+                      control1: CGPoint(x: right + (rect.maxX - right) * 0.55, y: rect.minY),
+                      control2: CGPoint(x: rect.maxX, y: rect.minY + 2))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - radius))
+        path.addQuadCurve(to: CGPoint(x: rect.maxX - radius, y: rect.maxY),
+                          control: CGPoint(x: rect.maxX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX + radius, y: rect.maxY))
+        path.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.maxY - radius),
+                          control: CGPoint(x: rect.minX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX, y: shoulder))
+        path.addCurve(to: CGPoint(x: left, y: rect.minY),
+                      control1: CGPoint(x: rect.minX, y: rect.minY + 2),
+                      control2: CGPoint(x: left - (left - rect.minX) * 0.55, y: rect.minY))
+        path.closeSubpath()
+        return path
     }
 }

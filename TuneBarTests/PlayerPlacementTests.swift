@@ -122,7 +122,8 @@ struct PlayerPlacementTests {
         #expect(!placement.trigger.contains(CGPoint(x: left.maxX - 10, y: screen.maxY - 1)))
         #expect(placement.panel.midX == placement.trigger.midX)
         #expect(placement.trigger.intersects(placement.panel))
-        #expect(visible.contains(placement.panel))
+        #expect(placement.panel.maxY == left.minY)
+        #expect(screen.contains(placement.panel))
         #expect(NotchPlacement(screen: screen, visible: screen, topInset: 37.5, left: left, right: right) == nil)
         #expect(NotchPlacement(screen: screen, visible: visible, topInset: 0, left: nil, right: nil) == nil)
     }
