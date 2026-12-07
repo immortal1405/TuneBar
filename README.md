@@ -4,7 +4,7 @@ TuneBar is a planned native macOS menu bar controller for Apple's Music app. The
 
 ## Project status
 
-The Phase 1 build runs as a native menu bar preview. It uses sample playback data. Open **Settings** from the player to switch between preview states. Live Music.app integration is the next phase.
+TuneBar runs as a native menu bar app and reads playback from the installed Music.app. With Music open, click TuneBar's music-note icon and choose **Connect to Music** if prompted. After allowing Automation, the player displays the current track and offers previous, play/pause, and next controls.
 
 Open `TuneBar.xcodeproj` in Xcode and run the shared **TuneBar** scheme on My Mac, or build and test from the command line:
 
@@ -14,6 +14,8 @@ xcodebuild -project TuneBar.xcodeproj -scheme TuneBar -destination 'platform=mac
 ```
 
 The Debug build appears at `DerivedData/Build/Products/Debug/TuneBar.app`.
+
+For development, launch the app with `--preview` to use synthetic data. Its **Settings** window lets you switch between preview states.
 
 - [Implementation plan](plan.md)
 - [Architecture](architecture.md)

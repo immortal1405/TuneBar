@@ -5,6 +5,8 @@ struct PlayerView: View {
     let store: MediaStore
     let openSettings: () -> Void
     let quit: () -> Void
+    var isPreview = true
+    var retry: (() -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -25,9 +27,11 @@ struct PlayerView: View {
             HStack {
                 Button("Open Music", systemImage: "arrow.up.right.square", action: openMusic)
                 Spacer()
-                Text("Preview")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                if isPreview {
+                    Text("Preview")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
                 Button("Settings", systemImage: "gearshape", action: openSettings)
                     .labelStyle(.iconOnly)
                     .help("Settings")
@@ -47,22 +51,16 @@ struct PlayerView: View {
                 .font(.title2)
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            Text(statusText)
-                .font(.callout)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 8) {
+                Text(store.state.musicStatus)
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !isPreview, let label = store.state.musicAction, let retry {
+                    Button(label, action: retry)
+                }
+            }
         }
         .frame(minHeight: 44)
-    }
-
-    private var statusText: String {
-        switch store.state {
-        case .closed: "Music is closed"
-        case .connecting: "Connecting to Music…"
-        case .noTrack: "No track is loaded"
-        case .permissionRequired: "Allow TuneBar to control Music in System Settings → Privacy & Security → Automation."
-        case let .unavailable(reason): reason
-        case .ready: ""
-        }
     }
 
     private func trackView(_ track: MediaSnapshot) -> some View {
@@ -114,7 +112,7 @@ struct PlayerView: View {
             }
         }
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Preview track")
+        .accessibilityLabel(isPreview ? "Preview track" : "Current track")
     }
 
     private func timeline(_ track: MediaSnapshot, at time: ContinuousClock.Instant) -> some View {
@@ -158,7 +156,29 @@ struct PlayerView: View {
     }
 
     private func openMusic() {
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Music") else { return }
+        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: MusicProcess.bundleID) else { return }
         NSWorkspace.shared.openApplication(at: url, configuration: .init())
+    }
+}
+
+extension ProviderState {
+    var musicStatus: String {
+        switch self {
+        case .closed: "Music is closed"
+        case .connecting: "Connecting to Music…"
+        case .noTrack: "No track is loaded"
+        case .consentRequired: "Allow TuneBar to read the current track and control playback in Music."
+        case .permissionRequired: "Enable TuneBar → Music in System Settings → Privacy & Security → Automation, then retry."
+        case let .unavailable(reason): reason
+        case .ready: "Connected to Music"
+        }
+    }
+
+    var musicAction: String? {
+        switch self {
+        case .consentRequired: "Connect to Music"
+        case .permissionRequired, .unavailable: "Retry"
+        default: nil
+        }
     }
 }

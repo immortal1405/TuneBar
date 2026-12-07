@@ -70,7 +70,7 @@ struct MediaSnapshot: Equatable, Sendable {
 }
 
 enum ProviderState: Equatable, Sendable {
-    case closed, connecting, noTrack, permissionRequired
+    case closed, connecting, noTrack, consentRequired, permissionRequired
     case ready(MediaSnapshot)
     case unavailable(String)
 
