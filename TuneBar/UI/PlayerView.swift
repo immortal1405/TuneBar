@@ -165,7 +165,8 @@ struct PlayerView: View {
             .id(track.identity)
             .transition(.opacity)
 
-            if let favorite = track.options.favorite {
+            if let confirmed = track.options.favorite {
+                let favorite = if case let .setFavorite(value) = pendingCommand(for: track) { value } else { confirmed }
                 control(favorite ? "Remove Favorite" : "Favorite", symbol: favorite ? "heart.fill" : "heart",
                         .setFavorite(!favorite), tint: favorite ? .pink : .white.opacity(0.84), active: favorite)
             }
@@ -208,7 +209,13 @@ struct PlayerView: View {
 
     private func timeline(_ track: MediaSnapshot, at time: ContinuousClock.Instant) -> some View {
         let anchor = TimelineAnchor(snapshot: track)
-        let preview = seekTrack == track.identity ? seekPreview : nil
+        let pendingSeek: Double? = if case let .seek(seconds) = pendingCommand(for: track),
+                                     seconds.isFinite, let duration = track.durationSeconds {
+            min(duration, max(0, seconds))
+        } else {
+            nil
+        }
+        let preview = (seekTrack == track.identity ? seekPreview : nil) ?? pendingSeek
         let loading = preview == nil && (anchor.isWaitingForPosition || store.startingPlayback == track.identity)
         let elapsed = preview ?? anchor.elapsed(at: time)
         let remaining = preview.flatMap { seconds in track.durationSeconds.map { max(0, $0 - seconds) } }
@@ -325,9 +332,15 @@ struct PlayerView: View {
         let primary = Color.white.opacity(0.94)
         let secondary = Color.white.opacity(0.68)
         let accent = PlayerArtworkPalette(tint: artworkStore?.tint).accent
-        let playing = track.playback == .playing
+        let pending = pendingCommand(for: track)
+        let playing = switch pending {
+        case .play: true
+        case .pause: false
+        default: track.playback == .playing
+        }
         return HStack(spacing: isNotch ? 10 : 6) {
-            if let shuffle = track.options.shuffle {
+            if let confirmed = track.options.shuffle {
+                let shuffle = if case let .setShuffle(value) = pending { value } else { confirmed }
                 control(shuffle ? "Turn Shuffle Off" : "Turn Shuffle On", symbol: "shuffle",
                         .setShuffle(!shuffle), tint: shuffle ? accent : secondary, active: shuffle,
                         showsBackground: shuffle)
@@ -347,7 +360,8 @@ struct PlayerView: View {
                 control("Next Track", symbol: "forward.end", .next,
                         tint: primary, size: 15, showsBackground: false)
             }
-            if let repeatMode = track.options.repeatMode {
+            if let confirmed = track.options.repeatMode {
+                let repeatMode = if case let .setRepeat(mode) = pending { mode } else { confirmed }
                 let looping = repeatMode != .off
                 let label = switch repeatMode {
                 case .off: "Loop Off"
@@ -363,6 +377,11 @@ struct PlayerView: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: track.options.shuffle != nil)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: track.options.repeatMode != nil)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: track.capabilities)
+    }
+
+    private func pendingCommand(for track: MediaSnapshot) -> MediaCommand? {
+        guard let action = store.pendingAction, action.track == track.identity else { return nil }
+        return action.command
     }
 
     private func control(
@@ -388,7 +407,7 @@ struct PlayerView: View {
                 .font(.system(size: size, weight: .semibold))
                 .foregroundStyle(tint)
                 .contentTransition(reduceMotion ? .identity : .symbolEffect)
-                .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: symbol)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: symbol)
                 .frame(width: prominent ? 34 : 27, height: prominent ? 34 : 27)
                 .background {
                     if prominent {
@@ -401,8 +420,8 @@ struct PlayerView: View {
                     Circle().strokeBorder(tint.opacity(active ? 0.36 : 0), lineWidth: 1)
                 }
                 .contentShape(Circle())
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: active)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.4), value: tint)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: active)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: tint)
         }
         .buttonStyle(PlayerPressStyle(showsBackground: showsBackground))
         .accessibilityLabel(title)

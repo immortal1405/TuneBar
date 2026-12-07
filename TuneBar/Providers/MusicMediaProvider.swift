@@ -17,6 +17,7 @@ final class MusicMediaProvider: MediaProvider {
     private var readTask: Task<Void, Never>?
     private var authorizationTask: Task<Void, Never>?
     private var commandInFlight = false
+    private var commandRevision: UInt64 = 0
     private var refreshPending = false
     private var isExpanded = false
     private var failures = 0
@@ -70,7 +71,7 @@ final class MusicMediaProvider: MediaProvider {
         musicHint = DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name("com.apple.Music.playerInfo"), object: nil, queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.scheduleRefresh(after: .milliseconds(40)) }
+            Task { @MainActor in self?.scheduleRefresh(after: .zero) }
         }
         setProcess(MusicProcess.running)
     }
@@ -144,31 +145,52 @@ final class MusicMediaProvider: MediaProvider {
         }
         cancelTimer()
         commandInFlight = true
+        commandRevision &+= 1
+        var refreshed = false
         defer {
             commandInFlight = false
-            scheduleRefresh(after: .zero)
+            scheduleRefresh(after: refreshed ? refreshInterval : .zero)
         }
-        // Finish the current bounded read before handing the serial lane to the command.
-        await readTask?.value
-        guard !Task.isCancelled, self.session == session, state.snapshot?.identity == expectedTrack else {
+        guard !Task.isCancelled else {
             throw MusicEventError.trackChanged
         }
         do {
             try await events.send(command, track: expectedTrack, session: session)
             if let (setting, matches) = confirmation(for: command) {
-                for delay in [Duration.zero, .milliseconds(175)] {
-                    try await Task.sleep(for: delay)
-                    let snapshot = try await events.read(session)
+                for delay in [Duration.zero, .milliseconds(65), .milliseconds(110)] {
+                    if delay != .zero { try await Task.sleep(for: delay) }
+                    let snapshot = try await events.readAfterCommand(session)
                     guard self.session == session else { throw MusicEventError.trackChanged }
                     guard let snapshot else { continue }
                     guard snapshot.identity == expectedTrack else { throw MusicEventError.trackChanged }
                     if matches(snapshot.options) {
                         publish(.ready(snapshot))
+                        refreshed = true
                         return
                     }
                 }
                 throw MusicEventError.settingUnconfirmed(setting)
             }
+            switch command {
+            case .play, .pause, .seek, .next, .previous:
+                if let snapshot = try? await events.readAfterCommand(session),
+                   self.session == session {
+                    switch command {
+                    case .play: refreshed = snapshot.identity == expectedTrack && snapshot.playback == .playing
+                    case .pause: refreshed = snapshot.identity == expectedTrack && snapshot.playback == .paused
+                    case .next, .previous: refreshed = snapshot.identity != expectedTrack
+                    case let .seek(seconds):
+                        if let duration = snapshot.durationSeconds, let position = snapshot.positionSeconds {
+                            refreshed = snapshot.identity == expectedTrack && abs(position - min(duration, max(0, seconds))) < 1
+                        }
+                    default: break
+                    }
+                    if refreshed { publish(.ready(snapshot)) }
+                }
+            default:
+                break
+            }
+            guard self.session == session else { throw MusicEventError.trackChanged }
         } catch {
             guard self.session == session else { throw MusicEventError.trackChanged }
             if let error = error as? MusicEventError {
@@ -212,6 +234,7 @@ final class MusicMediaProvider: MediaProvider {
         timer = nil
         deadline = nil
         guard let session else { return }
+        let revision = commandRevision
         readTask = Task { [weak self, events] in
             let result: Result<MediaSnapshot?, any Error>
             do {
@@ -223,7 +246,7 @@ final class MusicMediaProvider: MediaProvider {
             self.readTask = nil
             let pending = self.refreshPending
             self.refreshPending = false
-            guard self.session == session else {
+            guard self.session == session, self.commandRevision == revision else {
                 self.scheduleRefresh(after: .zero)
                 return
             }
@@ -247,15 +270,15 @@ final class MusicMediaProvider: MediaProvider {
                 self.accept(error)
                 retrySoon = (error as? MusicEventError) == .trackChanged && self.failures < 3
             }
-            let delay = retrySoon || (pending && self.failures == 0) ? .milliseconds(175) : self.refreshInterval
+            let delay = retrySoon || (pending && self.failures == 0) ? .milliseconds(65) : self.refreshInterval
             if !self.commandInFlight { self.scheduleRefresh(after: delay) }
         }
     }
 
     private var refreshInterval: Duration {
-        if failures == 1 && state.snapshot != nil { return .milliseconds(175) }
+        if failures == 1 && state.snapshot != nil { return .milliseconds(65) }
         if failures > 0 { return .seconds(3 * (1 << min(failures - 1, 3))) }
-        if isExpanded { return .milliseconds(650) }
+        if isExpanded { return .milliseconds(450) }
         return state.snapshot?.playback == .playing ? .seconds(3) : .seconds(5)
     }
 

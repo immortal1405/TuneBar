@@ -109,11 +109,11 @@ final class NotchPlayerPanel {
             return
         }
         guard timer == nil else { return }
-        let timer = Timer(timeInterval: 0.032, repeats: true) { [weak self] _ in
+        let timer = Timer(timeInterval: 0.016, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.samplePointer() }
         }
         self.timer = timer
-        timer.tolerance = 0.004
+        timer.tolerance = 0.002
         RunLoop.main.add(timer, forMode: .common)
         samplePointer()
     }
@@ -130,7 +130,7 @@ final class NotchPlayerPanel {
             if shownAt.trigger.contains(pointer) || shownAt.panel.contains(pointer) {
                 leftAt = nil
             } else if let leftAt {
-                if leftAt.duration(to: now) >= .milliseconds(165) { hide(animated: true) }
+                if leftAt.duration(to: now) >= .milliseconds(110) { hide(animated: true) }
             } else {
                 leftAt = now
             }
@@ -144,7 +144,7 @@ final class NotchPlayerPanel {
         }
         guard !blockedUntilExit else { return }
         if let pending, pending.placement == placement {
-            if pending.enteredAt.duration(to: now) >= .milliseconds(65) { show(at: placement) }
+            if pending.enteredAt.duration(to: now) >= .milliseconds(30) { show(at: placement) }
         } else {
             pending = (placement, now)
         }
@@ -207,7 +207,7 @@ final class NotchPlayerPanel {
             window.ignoresMouseEvents = true
             reveal.isOpen = false
             closingTask = Task { [weak self] in
-                do { try await Task.sleep(for: .milliseconds(240)) } catch { return }
+                do { try await Task.sleep(for: .milliseconds(190)) } catch { return }
                 self?.closeWindow()
             }
         } else {
@@ -250,10 +250,10 @@ private struct NotchPresentation: View {
             .environment(\.colorScheme, .dark)
             .background(Self.surfaceBlack)
             .clipShape(NotchSurface(reveal: visible ? 1 : 0))
-            .animation(reduceMotion ? nil : .easeInOut(duration: reveal.isOpen ? 0.24 : 0.20), value: visible)
+            .animation(reduceMotion ? nil : .easeOut(duration: reveal.isOpen ? 0.18 : 0.16), value: visible)
             .task {
                 guard !reduceMotion else { ready = true; return }
-                do { try await Task.sleep(for: .milliseconds(16)) } catch { return }
+                do { try await Task.sleep(for: .milliseconds(10)) } catch { return }
                 ready = true
             }
     }

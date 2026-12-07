@@ -65,6 +65,27 @@ struct MusicProviderTests {
         #expect(await events.readCount == 2)
     }
 
+    @Test @MainActor
+    func transportCanConfirmWhileAnOlderPlaybackReadIsStillPending() async throws {
+        let events = ControlledMusicEvents()
+        let provider = MusicMediaProvider(events: events)
+        defer { provider.stopMonitoring() }
+        var updates = provider.updates().makeAsyncIterator()
+        var started = events.started.makeAsyncIterator()
+        provider.setProcess(MusicProcess(pid: 106, launchedAt: nil))
+        let playing = try #require(await nextTrack(from: &updates))
+        _ = await started.next()
+
+        await events.holdNextSnapshot()
+        provider.setExpanded(true)
+        _ = await started.next()
+        try await provider.send(.pause, expectedTrack: playing.identity)
+        #expect(await nextTrack(from: &updates)?.playback == .paused)
+
+        await events.finishFirstRead()
+        #expect(await nextTrack(from: &updates)?.playback == .paused)
+    }
+
     @Test
     func bridgeRejectsAMissingProcessBeforeSending() async {
         let session = MusicSession(process: MusicProcess(pid: -1, launchedAt: nil), generation: 1)
@@ -126,6 +147,7 @@ private actor ControlledMusicEvents: MusicEvents {
     let started: AsyncStream<MusicSession>
     private var playback: PlaybackState = .playing
     private var nextTransition: Int?
+    private var holdsNextSnapshot = false
     private(set) var readCount = 0
     private(set) var authorizationCount = 0
     private(set) var artworkReads = 0
@@ -159,12 +181,17 @@ private actor ControlledMusicEvents: MusicEvents {
             nextTransition = 2
             return nil
         }
-        return MediaSnapshot(
+        let snapshot = MediaSnapshot(
             identity: TrackIdentity(sessionGeneration: session.generation, itemKey: "pid:\(session.process.pid)\(nextTransition == 2 ? ":next" : "")"),
             title: "Example", artist: nil, album: nil, durationSeconds: 180,
             positionSeconds: 10, sampledAt: .now, playback: playback,
             capabilities: MediaCapabilities(canPlay: true, canPause: true, canNext: true, canPrevious: true, canSeek: true)
         )
+        if holdsNextSnapshot {
+            holdsNextSnapshot = false
+            await withCheckedContinuation { pendingRead = $0 }
+        }
+        return snapshot
     }
 
     func send(_ command: MediaCommand, track: TrackIdentity, session: MusicSession) {
@@ -179,6 +206,7 @@ private actor ControlledMusicEvents: MusicEvents {
     func outputs(_ session: MusicSession) -> [MusicOutput] { [] }
 
     func setReadError(_ error: MusicEventError?) { readError = error }
+    func holdNextSnapshot() { holdsNextSnapshot = true }
 
     func finishFirstRead() {
         pendingRead?.resume()

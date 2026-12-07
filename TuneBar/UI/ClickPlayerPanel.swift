@@ -102,7 +102,7 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
         } else {
             window.ignoresMouseEvents = true
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.20
+                context.duration = 0.15
                 context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 window.animator().alphaValue = 0
             } completionHandler: {
@@ -126,7 +126,7 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
             window.setFrame(frame, display: true)
         } else {
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.24
+                context.duration = 0.18
                 context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 window.animator().setFrame(frame, display: true)
             }
@@ -173,7 +173,7 @@ private struct PlayerPresentation<Content: View>: View {
             .scaleEffect(visible || reduceMotion ? 1 : 0.96, anchor: .topLeading)
             .opacity(visible || reduceMotion ? 1 : 0)
             .onAppear {
-                withAnimation(reduceMotion ? nil : .smooth(duration: 0.21)) {
+                withAnimation(reduceMotion ? nil : .smooth(duration: 0.16)) {
                     visible = true
                 }
             }

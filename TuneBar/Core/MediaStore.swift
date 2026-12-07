@@ -9,6 +9,7 @@ final class MediaStore {
     private(set) var commandError: String?
     private(set) var actionFeedback: String?
     private(set) var startingPlayback: TrackIdentity?
+    private(set) var pendingAction: (track: TrackIdentity, command: MediaCommand)?
 
     private let provider: any MediaProvider
     private var observation: Task<Void, Never>?
@@ -44,6 +45,7 @@ final class MediaStore {
             return
         }
         isSending = true
+        pendingAction = (identity, command)
         commandError = nil
         actionFeedback = nil
         if case .play = command, state.snapshot?.playback != .playing {
@@ -56,7 +58,10 @@ final class MediaStore {
         } else {
             clearPlaybackStart()
         }
-        defer { isSending = false }
+        defer {
+            pendingAction = nil
+            isSending = false
+        }
         do {
             try await provider.send(command, expectedTrack: identity)
             if case .selectOutput(let output) = command {

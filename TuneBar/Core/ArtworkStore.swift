@@ -83,7 +83,7 @@ final class ArtworkStore {
             defer { onlineTask?.cancel() }
             let clock = ContinuousClock()
             let start = clock.now
-            let delays: [Duration] = [.zero, .milliseconds(250), .seconds(1), .seconds(2), .seconds(4)]
+            let delays: [Duration] = [.zero, .milliseconds(120), .milliseconds(450), .seconds(2), .seconds(4)]
             for (attempt, delay) in delays.enumerated() {
                 do { try await clock.sleep(until: start + delay) } catch { return }
                 let nativeData = try? await provider.artwork(for: track)

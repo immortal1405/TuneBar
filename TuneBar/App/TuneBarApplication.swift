@@ -214,7 +214,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
               let track = store.state.snapshot?.identity else { return }
         outputPicker.choices = nil
         clickPanel.setOutputPickerVisible(true)
-        let motion: Animation? = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeInOut(duration: 0.24)
+        let motion: Animation? = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeInOut(duration: 0.18)
         withAnimation(motion) { outputPicker.isPresented = true }
 
         playerMenuTask = Task { [weak self] in
@@ -244,7 +244,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     private func closeOutputPicker() {
         playerMenuTask?.cancel()
         playerMenuTask = nil
-        let motion: Animation? = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeInOut(duration: 0.24)
+        let motion: Animation? = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeInOut(duration: 0.18)
         withAnimation(motion) { outputPicker.isPresented = false }
         clickPanel.setOutputPickerVisible(false)
     }

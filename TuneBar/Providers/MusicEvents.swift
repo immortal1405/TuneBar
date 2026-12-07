@@ -58,14 +58,23 @@ enum MusicEventError: LocalizedError, Equatable {
 protocol MusicEvents: Sendable {
     func requestConsent(for session: MusicSession) async throws
     func read(_ session: MusicSession) async throws -> MediaSnapshot?
+    func readAfterCommand(_ session: MusicSession) async throws -> MediaSnapshot?
     func send(_ command: MediaCommand, track: TrackIdentity, session: MusicSession) async throws
     func artwork(for track: TrackIdentity, session: MusicSession) async throws -> Data?
     func outputs(_ session: MusicSession) async throws -> [MusicOutput]
 }
 
+extension MusicEvents {
+    func readAfterCommand(_ session: MusicSession) async throws -> MediaSnapshot? {
+        try await read(session)
+    }
+}
+
 final class NativeMusicEvents: MusicEvents, Sendable {
     private let queue = DispatchQueue(label: "local.tunebar.music-events", qos: .userInitiated)
     private let artworkQueue = DispatchQueue(label: "local.tunebar.music-artwork", qos: .utility)
+    private let commandQueue = DispatchQueue(label: "local.tunebar.music-commands", qos: .userInitiated)
+    private let outputQueue = DispatchQueue(label: "local.tunebar.music-outputs", qos: .userInitiated)
 
     func requestConsent(for session: MusicSession) async throws {
         try await onQueue {
@@ -86,12 +95,16 @@ final class NativeMusicEvents: MusicEvents, Sendable {
         try await onQueue(artworkQueue) { try Transaction(session: session).artwork(for: track) }
     }
 
+    func readAfterCommand(_ session: MusicSession) async throws -> MediaSnapshot? {
+        try await onQueue(commandQueue) { try Transaction(session: session).snapshot() }
+    }
+
     func send(_ command: MediaCommand, track: TrackIdentity, session: MusicSession) async throws {
-        try await onQueue { try Transaction(session: session).send(command, expectedTrack: track) }
+        try await onQueue(commandQueue) { try Transaction(session: session).send(command, expectedTrack: track) }
     }
 
     func outputs(_ session: MusicSession) async throws -> [MusicOutput] {
-        try await onQueue { try Transaction(session: session).outputs() }
+        try await onQueue(outputQueue) { try Transaction(session: session).outputs() }
     }
 
     private func onQueue<Value: Sendable>(
@@ -235,29 +248,34 @@ private struct Transaction {
             return
         }
 
-        guard let snapshot = try snapshot(), snapshot.identity == expectedTrack else {
-            throw MusicEventError.trackChanged
-        }
+        let track = try checkedTrack(expectedTrack)
         switch command {
         case .seek(let seconds):
-            guard snapshot.canSeek, seconds.isFinite, let duration = snapshot.durationSeconds else {
+            guard seconds.isFinite, let duration = try number(.duration, of: track), duration.isFinite, duration > 0,
+                  let position = try number(.position), position.isFinite, position >= 0 else {
                 throw MusicEventError.unsupported
             }
+            try ensureCurrent(track)
             try set(.position, to: NSAppleEventDescriptor(double: min(max(seconds, 0), duration)))
             return
         case .setShuffle(let value):
-            guard snapshot.options.shuffle != nil else { throw MusicEventError.unsupported }
+            guard shuffleState(in: try? field(.currentPlaylist)) != nil else { throw MusicEventError.unsupported }
+            try ensureCurrent(track)
             try set(.shuffle, to: NSAppleEventDescriptor(boolean: value))
             return
         case .setRepeat(let mode):
-            guard snapshot.options.repeatMode != nil else { throw MusicEventError.unsupported }
+            let current = (try? field(.repeatMode)).flatMap { Self.repeatMode(for: $0.enumCodeValue) }
+            guard Self.availableRepeatMode(current, hasPlaylist: (try? field(.currentPlaylist)) != nil) != nil else {
+                throw MusicEventError.unsupported
+            }
+            try ensureCurrent(track)
             try set(.repeatMode, to: NSAppleEventDescriptor(enumCode: Self.repeatCode(for: mode)))
             return
         case .setFavorite(let value):
-            guard snapshot.options.favorite != nil,
-                  let track = try currentTrack(), try identity(of: track) == snapshot.identity else {
-                throw MusicEventError.trackChanged
+            guard try field(.favorite, of: track)?.coerce(toDescriptorType: DescType(typeBoolean)) != nil else {
+                throw MusicEventError.unsupported
             }
+            try ensureCurrent(track)
             try set(.favorite, to: NSAppleEventDescriptor(boolean: value), of: track)
             return
         default:
@@ -293,11 +311,15 @@ private struct Transaction {
     }
 
     private func checkedTrack(_ expectedTrack: TrackIdentity) throws -> NSAppleEventDescriptor {
-        guard let track = try currentTrack(), try identity(of: track) == expectedTrack,
-              let after = try currentTrack(), track.data == after.data else {
+        guard let track = try currentTrack(), try identity(of: track) == expectedTrack else {
             throw MusicEventError.trackChanged
         }
+        try ensureCurrent(track)
         return track
+    }
+
+    private func ensureCurrent(_ track: NSAppleEventDescriptor) throws {
+        guard let after = try currentTrack(), track.data == after.data else { throw MusicEventError.trackChanged }
     }
 
     private func object(_ type: DescType, id: Int32) throws -> NSAppleEventDescriptor {
