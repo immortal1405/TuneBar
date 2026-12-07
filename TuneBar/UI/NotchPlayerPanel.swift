@@ -6,6 +6,7 @@ struct NotchPlacement: Equatable {
     let trigger: CGRect
     let panel: CGRect
     let notchWidth: CGFloat
+    let topInset: CGFloat
 
     init?(screen: CGRect, visible: CGRect, topInset: CGFloat, left: CGRect?, right: CGRect?) {
         guard topInset > 0, let left, let right, !left.isEmpty, !right.isEmpty,
@@ -14,13 +15,13 @@ struct NotchPlacement: Equatable {
         // Suppress hover when the menu bar is hidden and its area belongs to the active Space.
         guard visible.maxY <= safeTop + 2 else { return nil }
         let center = (left.maxX + right.minX) / 2
+        self.topInset = topInset
         notchWidth = right.minX - left.maxX
-        let reachBelow: CGFloat = 36
-        trigger = CGRect(x: left.maxX - 4, y: safeTop - reachBelow,
-                         width: notchWidth + 8, height: topInset + reachBelow)
+        trigger = CGRect(x: left.maxX, y: safeTop, width: notchWidth, height: topInset)
         panel = PlayerPlacement.frame(
-            leadingX: center - Self.panelSize.width / 2, top: safeTop,
-            size: Self.panelSize, visibleFrame: visible
+            leadingX: center - Self.panelSize.width / 2, top: screen.maxY,
+            size: CGSize(width: Self.panelSize.width, height: Self.panelSize.height + topInset),
+            visibleFrame: visible
         )
     }
 }
@@ -152,14 +153,17 @@ final class NotchPlayerPanel {
         let surface = NotchSurface(notchWidth: placement.notchWidth)
         let window = Window(contentRect: placement.panel, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
-        window.contentView = NSHostingView(rootView: content
+        let host = NSHostingView(rootView: content
+            .padding(.top, placement.topInset)
             .environment(\.colorScheme, .dark)
             .background(.black, in: surface)
             .clipShape(surface))
+        host.sizingOptions = []
+        window.contentView = host
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = true
-        window.level = .floating
+        window.level = .popUpMenu
         window.animationBehavior = .none
         window.collectionBehavior = [.moveToActiveSpace, .transient, .fullScreenNone, .canJoinAllApplications]
         window.isReleasedWhenClosed = false

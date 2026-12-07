@@ -171,7 +171,11 @@ struct PlaybackTests {
         let entry = CGPoint(x: geometry.trigger.midX, y: geometry.trigger.maxY - 1)
         let card = CGPoint(x: geometry.panel.midX, y: geometry.panel.midY)
         let elsewhere = CGPoint(x: screen.midX, y: screen.midY)
+        let approach = CGPoint(x: geometry.trigger.midX, y: safeTop - 5)
 
+        player.movePointer(to: approach, over: geometry, at: sampleTime - .milliseconds(120))
+        player.movePointer(to: approach, over: geometry, at: sampleTime - .milliseconds(30))
+        #expect(changes.isEmpty)
         player.movePointer(to: entry, over: geometry, at: sampleTime)
         player.movePointer(to: entry, over: geometry, at: sampleTime + .milliseconds(55))
         #expect(changes.isEmpty)

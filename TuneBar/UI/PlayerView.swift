@@ -36,7 +36,7 @@ struct PlayerView: View {
             }
         }
         .overlay(alignment: .bottomTrailing) {
-            if !isNotch, let message = store.actionFeedback {
+            if let message = store.actionFeedback {
                 Text(message)
                     .font(.caption)
                     .padding(.horizontal, 8)
@@ -161,7 +161,7 @@ struct PlayerView: View {
             .id(track.identity)
             .transition(.opacity)
 
-            if !isNotch, let favorite = track.options.favorite {
+            if let favorite = track.options.favorite {
                 control(favorite ? "Remove Favorite" : "Favorite", symbol: favorite ? "heart.fill" : "heart",
                         .setFavorite(!favorite), tint: favorite ? .pink : .white.opacity(0.84), active: favorite)
             }
@@ -294,7 +294,7 @@ struct PlayerView: View {
         let accent = PlayerArtworkPalette(tint: artworkStore?.tint).accent
         let playing = track.playback == .playing
         return HStack(spacing: isNotch ? 10 : 6) {
-            if !isNotch, let shuffle = track.options.shuffle {
+            if let shuffle = track.options.shuffle {
                 control(shuffle ? "Turn Shuffle Off" : "Turn Shuffle On", symbol: "shuffle",
                         .setShuffle(!shuffle), tint: shuffle ? accent : secondary, active: shuffle)
                     .transition(.opacity.combined(with: .scale(scale: 0.8)))
@@ -313,7 +313,7 @@ struct PlayerView: View {
                 control("Next Track", symbol: "forward.end", .next,
                         tint: primary, size: 15, showsBackground: false)
             }
-            if !isNotch, let repeatMode = track.options.repeatMode {
+            if let repeatMode = track.options.repeatMode {
                 let label = switch repeatMode {
                 case .off: "Loop Off"
                 case .all: "Loop All"
