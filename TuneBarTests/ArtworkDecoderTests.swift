@@ -26,6 +26,9 @@ struct ArtworkDecoderTests {
         #expect(artwork.image.height == 144)
         #expect(abs(color.red - 0.7) < 0.05)
         #expect(abs(color.green - 0.3) < 0.05)
+        let dominant = try #require(artwork.ambientColors.first)
+        #expect(dominant.red > dominant.green)
+        #expect(dominant.green > dominant.blue)
     }
 
     @Test

@@ -12,6 +12,7 @@ struct PlayerView: View {
     @State private var seekPreview: Double?
     @State private var seekTrack: TrackIdentity?
     @State private var seekHovered = false
+    @AppStorage("playerShowsTotalDuration") private var showsTotalDuration = false
 
     var body: some View {
         let size = isNotch ? NotchPlacement.panelSize : PlayerPlacement.clickSize
@@ -53,8 +54,10 @@ struct PlayerView: View {
 
     private var background: some View {
         let tint = artworkStore?.tint
+        let colors = artworkStore?.current?.ambientColors ?? []
         return ZStack {
-            PlayerArtworkPalette(tint: tint).background.opacity(0.94)
+            PlayerArtworkPalette(tint: colors.first ?? tint, secondary: colors.dropFirst().first)
+                .background.opacity(0.96)
             if let image = artworkStore?.current?.image {
                 GeometryReader { geometry in
                     Image(decorative: image, scale: 1)
@@ -64,7 +67,7 @@ struct PlayerView: View {
                         .clipped()
                         .blur(radius: 28)
                         .saturation(0.65)
-                        .opacity(0.23)
+                        .opacity(0.12)
                 }
                 .clipped()
                 .id(artworkStore?.displayedTrack)
@@ -76,6 +79,7 @@ struct PlayerView: View {
                 RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.12), lineWidth: 1)
             }
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.4), value: tint)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.4), value: colors)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: artworkStore?.displayedTrack)
     }
 
@@ -100,6 +104,27 @@ struct PlayerView: View {
     }
 
     private func trackView(_ track: MediaSnapshot) -> some View {
+        VStack(spacing: 8) {
+            trackDetails(track)
+            if !isNotch, let openOutputMenu {
+                Divider().overlay(.white.opacity(0.08))
+                Button(action: openOutputMenu) {
+                    Label("Audio Output", systemImage: "airplay.audio")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(outputPicker?.isPresented == true
+                            ? PlayerArtworkPalette(tint: artworkStore?.tint).accent : .white.opacity(0.72))
+                        .padding(.vertical, 3)
+                }
+                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(isPreview ? "Preview track" : "Current track")
+        .help(store.commandError ?? "")
+    }
+
+    private func trackDetails(_ track: MediaSnapshot) -> some View {
         HStack(spacing: isNotch ? 12 : 15) {
             artwork
                 .accessibilityHidden(true)
@@ -119,9 +144,6 @@ struct PlayerView: View {
             }
             .frame(maxWidth: .infinity)
         }
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel(isPreview ? "Preview track" : "Current track")
-        .help(store.commandError ?? "")
     }
 
     private func header(_ track: MediaSnapshot) -> some View {
@@ -134,8 +156,8 @@ struct PlayerView: View {
                 }
                 if !isNotch, let album = track.album, !album.isEmpty {
                     Text(album)
-                        .font(.system(size: 10))
-                        .foregroundStyle(.white.opacity(0.56))
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.63))
                         .lineLimit(1)
                 }
             }
@@ -191,13 +213,16 @@ struct PlayerView: View {
                 Text(Self.timeLabel(elapsed))
                     .accessibilityLabel("Elapsed, \(Self.timeLabel(elapsed))")
                 Spacer()
-                if let remaining {
-                    Text("−\(Self.timeLabel(remaining))")
-                        .accessibilityLabel("Remaining, \(Self.timeLabel(remaining))")
+                if let remaining, let duration = track.durationSeconds {
+                    let label = showsTotalDuration ? Self.timeLabel(duration) : "−\(Self.timeLabel(remaining))"
+                    Button { showsTotalDuration.toggle() } label: { Text(label) }
+                        .buttonStyle(.plain)
+                        .help(showsTotalDuration ? "Show remaining time" : "Show total duration")
+                        .accessibilityLabel(showsTotalDuration ? "Total duration, \(label)" : "Remaining, \(label)")
                 }
             }
-            .font(.system(size: 10, weight: .semibold).monospacedDigit())
-            .foregroundStyle(.white.opacity(0.78))
+            .font(.system(size: 10, weight: .regular).monospacedDigit())
+            .foregroundStyle(.white.opacity(0.72))
 
             if let elapsed, let duration = track.durationSeconds {
                 let progress = elapsed / duration
@@ -219,14 +244,14 @@ struct PlayerView: View {
                     .frame(width: width * progress, height: 3)
                     .shadow(color: accent.opacity(0.4), radius: 2)
                     .animation(reduceMotion || seekPreview != nil ? nil : .linear(duration: 0.2), value: progress)
-                if track.canSeek {
+                if track.canSeek && thumb {
                     Circle().fill(accent)
-                        .frame(width: thumb ? 8 : 5, height: thumb ? 8 : 5)
+                        .frame(width: 8, height: 8)
                         .offset(x: max(0, min(width - 8, width * progress - 4)))
                         .animation(reduceMotion || seekPreview != nil ? nil : .linear(duration: 0.2), value: progress)
                 }
             }
-            .frame(maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .contentShape(Rectangle())
             .onHover { seekHovered = $0 }
             .gesture(DragGesture(minimumDistance: 0)
@@ -243,8 +268,21 @@ struct PlayerView: View {
                     seekTrack = nil
                 }, isEnabled: track.canSeek)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: thumb)
+            .overlay(alignment: .topLeading) {
+                if let seekPreview, seekTrack == track.identity {
+                    Text(Self.timeLabel(seekPreview))
+                        .font(.system(size: 10, weight: .medium).monospacedDigit())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(.black.opacity(0.90), in: Capsule())
+                        .frame(width: 53)
+                        .offset(x: max(0, min(width - 53, width * progress - 26.5)), y: -20)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
         }
-        .frame(height: 10)
+        .frame(height: isNotch ? 12 : 16)
         .accessibilityLabel("Playback position")
         .accessibilityValue(Text(progress, format: .percent.precision(.fractionLength(0))))
         .accessibilityAdjustableAction { direction in
@@ -260,28 +298,23 @@ struct PlayerView: View {
         let accent = PlayerArtworkPalette(tint: artworkStore?.tint).accent
         let playing = track.playback == .playing
         return HStack(spacing: isNotch ? 10 : 6) {
-            if let openOutputMenu {
-                let active = outputPicker?.isPresented == true
-                symbolButton("Audio Output", symbol: "airplay.audio", tint: active ? accent : secondary,
-                             size: 13, active: active, action: openOutputMenu)
-            }
             if !isNotch, let shuffle = track.options.shuffle {
                 control(shuffle ? "Turn Shuffle Off" : "Turn Shuffle On", symbol: "shuffle",
                         .setShuffle(!shuffle), tint: shuffle ? accent : secondary, active: shuffle)
                     .transition(.opacity.combined(with: .scale(scale: 0.8)))
             }
             if track.capabilities.canPrevious {
-                control("Previous Track", symbol: "backward.fill", .previous,
+                control("Previous Track", symbol: "backward.end", .previous,
                         tint: primary, size: 15, showsBackground: false)
             }
             if playing ? track.capabilities.canPause : track.capabilities.canPlay {
                 control(
                     playing ? "Pause" : "Play", symbol: playing ? "pause.fill" : "play.fill",
-                    playing ? .pause : .play, tint: primary, size: 18, prominent: true, showsBackground: false
+                    playing ? .pause : .play, tint: Color(white: 0.12), size: 16, prominent: true
                 )
             }
             if track.capabilities.canNext {
-                control("Next Track", symbol: "forward.fill", .next,
+                control("Next Track", symbol: "forward.end", .next,
                         tint: primary, size: 15, showsBackground: false)
             }
             if !isNotch, let repeatMode = track.options.repeatMode {
@@ -327,7 +360,9 @@ struct PlayerView: View {
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: symbol)
                 .frame(width: prominent ? 34 : 27, height: prominent ? 34 : 27)
                 .background {
-                    if showsBackground {
+                    if prominent {
+                        Circle().fill(PlayerArtworkPalette(tint: artworkStore?.tint).accent)
+                    } else if showsBackground {
                         Circle().fill(active ? tint.opacity(0.24) : .white.opacity(0.04))
                     }
                 }
@@ -353,6 +388,7 @@ struct PlayerView: View {
 
 struct PlayerArtworkPalette {
     let tint: TrackArtwork.RGB?
+    var secondary: TrackArtwork.RGB?
 
     var accent: Color {
         guard let tint else { return .white }
@@ -360,15 +396,23 @@ struct PlayerArtworkPalette {
     }
 
     var background: some View {
-        let color = Color(red: tint?.red ?? 0.48, green: tint?.green ?? 0.28, blue: tint?.blue ?? 0.24)
-        return LinearGradient(
-            colors: [Color(red: 0.17, green: 0.125, blue: 0.13), Color(red: 0.09, green: 0.066, blue: 0.073)],
-            startPoint: .top, endPoint: .bottomTrailing
-        )
-        .overlay {
-            LinearGradient(colors: [color.opacity(0.46), color.opacity(0.10)],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
+        let primary = muted(tint, fallback: Color(red: 0.46, green: 0.40, blue: 0.31))
+        let secondary = muted(secondary, fallback: primary)
+        return ZStack {
+            Color(white: 0.075)
+            RadialGradient(colors: [primary.opacity(0.63), .clear], center: .topLeading,
+                           startRadius: 12, endRadius: 325)
+            RadialGradient(colors: [secondary.opacity(0.30), .clear], center: .bottomTrailing,
+                           startRadius: 0, endRadius: 205)
+            LinearGradient(colors: [.clear, .black.opacity(0.27)], startPoint: .top, endPoint: .bottom)
         }
+    }
+
+    private func muted(_ value: TrackArtwork.RGB?, fallback: Color) -> Color {
+        guard let value else { return fallback }
+        let gray = 0.21 * value.red + 0.72 * value.green + 0.07 * value.blue
+        return Color(red: 0.62 * value.red + 0.38 * gray, green: 0.62 * value.green + 0.38 * gray,
+                     blue: 0.62 * value.blue + 0.38 * gray)
     }
 }
 

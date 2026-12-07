@@ -13,7 +13,9 @@ struct NotchPlacement: Equatable {
         // Suppress hover when the menu bar is hidden and its area belongs to the active Space.
         guard visible.maxY <= safeTop + 2 else { return nil }
         let center = (left.maxX + right.minX) / 2
-        trigger = CGRect(x: left.maxX - 4, y: safeTop - 16, width: right.minX - left.maxX + 8, height: 16)
+        let reachBelow: CGFloat = 36
+        trigger = CGRect(x: left.maxX - 4, y: safeTop - reachBelow,
+                         width: right.minX - left.maxX + 8, height: topInset + reachBelow)
         panel = PlayerPlacement.frame(
             leadingX: center - Self.panelSize.width / 2, top: min(visible.maxY, safeTop) - 6,
             size: Self.panelSize, visibleFrame: visible

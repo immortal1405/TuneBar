@@ -1,10 +1,13 @@
 import CoreGraphics
+import CoreImage
+import CoreImage.CIFilterBuiltins
 import Foundation
 import ImageIO
 
 struct TrackArtwork: Sendable {
     let image: CGImage
     let averageColor: RGB?
+    let ambientColors: [RGB]
 
     struct RGB: Equatable, Sendable {
         let red: Double
@@ -16,6 +19,7 @@ struct TrackArtwork: Sendable {
 enum ArtworkDecoder {
     static let maximumBytes = 12 * 1_024 * 1_024
     static let thumbnailPixels = 288
+    private static let context = CIContext(options: [.cacheIntermediates: false])
 
     static func canRead(_ data: Data) -> Bool {
         guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
@@ -36,7 +40,37 @@ enum ArtworkDecoder {
             kCGImageSourceShouldCacheImmediately: true,
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        return TrackArtwork(image: image, averageColor: averageColor(of: image))
+        return TrackArtwork(image: image, averageColor: averageColor(of: image), ambientColors: palette(of: image))
+    }
+
+    private static func palette(of image: CGImage) -> [TrackArtwork.RGB] {
+        let size = Double(max(image.width, image.height))
+        let scale = min(1, 48 / size)
+        let sample = CIImage(cgImage: image).transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        let filter = CIFilter.kMeans()
+        filter.inputImage = sample
+        filter.extent = sample.extent
+        filter.count = 3
+        filter.perceptual = true
+        guard let output = filter.outputImage,
+              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return [] }
+        let bytesPerPalette = 12
+        func pixels(_ image: CIImage) -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: bytesPerPalette)
+            bytes.withUnsafeMutableBytes { buffer in
+                guard let base = buffer.baseAddress else { return }
+                context.render(image, toBitmap: base, rowBytes: bytesPerPalette,
+                               bounds: output.extent, format: .RGBA8, colorSpace: colorSpace)
+            }
+            return bytes
+        }
+        let weights = pixels(output)
+        let colors = pixels(output.settingAlphaOne(in: output.extent))
+        return [0, 4, 8].filter { weights[$0 + 3] > 0 }
+            .sorted { weights[$0 + 3] > weights[$1 + 3] }.prefix(2).map { offset in
+                TrackArtwork.RGB(red: Double(colors[offset]) / 255, green: Double(colors[offset + 1]) / 255,
+                                 blue: Double(colors[offset + 2]) / 255)
+            }
     }
 
     private static func averageColor(of image: CGImage) -> TrackArtwork.RGB? {

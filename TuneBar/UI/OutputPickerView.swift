@@ -22,7 +22,10 @@ struct OutputPickerAttachment: View {
 
     var body: some View {
         if state.isPresented {
-            OutputPickerView(state: state, palette: PlayerArtworkPalette(tint: artwork?.tint),
+            let colors = artwork?.current?.ambientColors ?? []
+            OutputPickerView(state: state,
+                             palette: PlayerArtworkPalette(tint: colors.first ?? artwork?.tint,
+                                                           secondary: colors.dropFirst().first),
                              close: close, select: select, openSettings: openSettings)
                 .transition(.opacity)
         }
@@ -115,6 +118,7 @@ struct OutputPickerView: View {
                 }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.4), value: palette.tint)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.4), value: palette.secondary)
         .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .contain)
     }
