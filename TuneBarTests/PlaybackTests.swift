@@ -109,9 +109,27 @@ struct PlaybackTests {
             defer { store.stopObserving() }
             let renderer = ImageRenderer(content: PlayerView(store: store))
             let image = try #require(renderer.nsImage)
-            #expect(image.size.width == 330, Comment(rawValue: preview.id))
+            #expect(image.size.width == PlayerPlacement.clickSize.width, Comment(rawValue: preview.id))
             #expect(image.size.height > 60, Comment(rawValue: preview.id))
         }
+    }
+
+    @Test @MainActor
+    func playlistActionIsBoundToTheTrackForWhichTheMenuWasOpened() async throws {
+        let active = try #require(fixture("playing").state.snapshot)
+        let previous = try #require(fixture("next-track").state.snapshot)
+        let provider = RecordingPlayerActions(snapshot: active)
+        let store = MediaStore(provider: provider, initial: .ready(active))
+        defer { store.stopObserving() }
+        let playlist = MusicPlaylist(id: 1, name: "Example Playlist", persistentID: "playlist")
+
+        await store.send(.addToPlaylist(playlist), expectedTrack: previous.identity)
+        #expect(await provider.sentTracks.isEmpty)
+        #expect(store.actionFeedback == "The active track changed.")
+
+        await store.send(.addToPlaylist(playlist), expectedTrack: active.identity)
+        #expect(await provider.sentTracks == [active.identity])
+        #expect(store.actionFeedback == "Added to Example Playlist")
     }
 
     @Test @MainActor
@@ -179,5 +197,23 @@ struct PlaybackTests {
 
     private func fixture(_ id: MockScenario.ID) throws -> MockScenario {
         try #require(fixtures().first(where: { $0.id == id }))
+    }
+}
+
+private actor RecordingPlayerActions: MediaProvider {
+    let snapshot: MediaSnapshot
+    private(set) var sentTracks: [TrackIdentity] = []
+
+    init(snapshot: MediaSnapshot) { self.snapshot = snapshot }
+
+    func updates() -> AsyncStream<ProviderState> {
+        AsyncStream { continuation in
+            continuation.yield(.ready(snapshot))
+            continuation.finish()
+        }
+    }
+
+    func send(_ command: MediaCommand, expectedTrack: TrackIdentity) {
+        sentTracks.append(expectedTrack)
     }
 }

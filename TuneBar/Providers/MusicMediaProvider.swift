@@ -104,6 +104,20 @@ final class MusicMediaProvider: MediaProvider {
         }
     }
 
+    func playlists() async throws -> [MusicPlaylist] {
+        guard let session else { throw MusicEventError.processGone }
+        let choices = try await events.playlists(session)
+        guard self.session == session else { throw MusicEventError.processGone }
+        return choices
+    }
+
+    func outputs() async throws -> [MusicOutput] {
+        guard let session else { throw MusicEventError.processGone }
+        let choices = try await events.outputs(session)
+        guard self.session == session else { throw MusicEventError.processGone }
+        return choices
+    }
+
     func retry() {
         guard let session, authorizationTask == nil else { return }
         if state == .consentRequired {

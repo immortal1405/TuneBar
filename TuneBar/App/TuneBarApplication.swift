@@ -19,6 +19,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     private let notchPanel = NotchPlayerPanel()
     private var workspaceObservers: [NSObjectProtocol] = []
     private var settingsWindow: NSWindow?
+    private var playerMenuTask: Task<Void, Never>?
     private var previewProvider: MockMediaProvider?
     private var musicProvider: MusicMediaProvider?
     private var store: MediaStore?
@@ -45,6 +46,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         clickPanel.onVisibilityChange = { [weak self] visible in
             guard let self else { return }
+            if !visible { self.playerMenuTask?.cancel() }
             self.notchPanel.setClickPlayerOpen(visible)
             self.musicProvider?.setExpanded(visible)
         }
@@ -76,7 +78,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         let image = NSImage(cgImage: artwork.image, size: .zero)
-        let disc = NSImage(size: CGSize(width: 18, height: 18), flipped: false) { bounds in
+        let disc = NSImage(size: CGSize(width: 23, height: 23), flipped: false) { bounds in
             NSBezierPath(ovalIn: bounds).addClip()
             let scale = max(bounds.width / image.size.width, bounds.height / image.size.height)
             let scaled = CGSize(width: image.size.width * scale, height: image.size.height * scale)
@@ -125,13 +127,69 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func playerView(store: MediaStore, isNotch: Bool = false) -> PlayerView {
-        PlayerView(
+        let showsMenus = !isNotch && musicProvider != nil
+        return PlayerView(
             store: store,
             isPreview: previewProvider != nil,
             retry: { [weak self] in self?.musicProvider?.retry() },
             artworkStore: artworkStore,
-            isNotch: isNotch
+            isNotch: isNotch,
+            openPlaylistMenu: showsMenus ? { [weak self] in self?.showPlayerMenu(.playlist) } : nil,
+            openOutputMenu: showsMenus ? { [weak self] in self?.showPlayerMenu(.output) } : nil
         )
+    }
+
+    private enum PlayerMenu {
+        case playlist, output
+    }
+
+    private func showPlayerMenu(_ kind: PlayerMenu) {
+        guard playerMenuTask == nil, let provider = musicProvider, let store,
+              let track = store.state.snapshot?.identity else { return }
+        let point = NSEvent.mouseLocation
+        playerMenuTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.playerMenuTask = nil }
+            let menu = NSMenu()
+            menu.autoenablesItems = false
+            do {
+                switch kind {
+                case .playlist:
+                    let choices = try await provider.playlists()
+                    let playlistMenu = NSMenu(title: "Add to Playlist")
+                    playlistMenu.autoenablesItems = false
+                    for playlist in choices {
+                        playlistMenu.addItem(PlayerMenuItem(title: playlist.name) {
+                            Task { await store.send(.addToPlaylist(playlist), expectedTrack: track) }
+                        })
+                    }
+                    if choices.isEmpty { playlistMenu.addItem(self.unavailableMenuItem("No editable playlists")) }
+                    let add = NSMenuItem(title: "Add to Playlist", action: nil, keyEquivalent: "")
+                    add.submenu = playlistMenu
+                    menu.addItem(add)
+                case .output:
+                    let outputs = try await provider.outputs()
+                    for output in outputs {
+                        let item = PlayerMenuItem(title: output.name) {
+                            Task { await store.send(.selectOutput(output), expectedTrack: track) }
+                        }
+                        item.state = output.selected ? .on : .off
+                        menu.addItem(item)
+                    }
+                    if outputs.isEmpty { menu.addItem(self.unavailableMenuItem("No Music outputs available")) }
+                }
+            } catch {
+                menu.addItem(self.unavailableMenuItem(error.localizedDescription))
+            }
+            guard !Task.isCancelled, store.state.snapshot?.identity == track else { return }
+            self.clickPanel.popUp(menu, at: point)
+        }
+    }
+
+    private func unavailableMenuItem(_ title: String) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+        item.isEnabled = false
+        return item
     }
 
     private func showStatusMenu() {
@@ -224,4 +282,20 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         if let statusItem { NSStatusBar.system.removeStatusItem(statusItem) }
     }
+}
+
+@MainActor
+private final class PlayerMenuItem: NSMenuItem {
+    private let handler: () -> Void
+
+    init(title: String, handler: @escaping () -> Void) {
+        self.handler = handler
+        super.init(title: title, action: #selector(invoke), keyEquivalent: "")
+        target = self
+    }
+
+    @available(*, unavailable)
+    required init(coder: NSCoder) { fatalError("Player menu items are created in code.") }
+
+    @objc private func invoke() { handler() }
 }

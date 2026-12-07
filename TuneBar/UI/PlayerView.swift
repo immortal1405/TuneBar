@@ -6,8 +6,9 @@ struct PlayerView: View {
     var retry: (() -> Void)?
     var artworkStore: ArtworkStore?
     var isNotch = false
+    var openPlaylistMenu: (() -> Void)?
+    var openOutputMenu: (() -> Void)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var showsVolume = false
 
     var body: some View {
         let size = isNotch ? NotchPlacement.panelSize : PlayerPlacement.clickSize
@@ -24,6 +25,21 @@ struct PlayerView: View {
         .background {
             if !isNotch {
                 background
+            }
+        }
+        .overlay(alignment: .bottomTrailing) {
+            if !isNotch, let message = store.actionFeedback {
+                Text(message)
+                    .font(.caption)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(.black.opacity(0.86), in: RoundedRectangle(cornerRadius: 6))
+                    .padding(7)
+                    .allowsHitTesting(false)
+                    .task(id: message) {
+                        do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                        store.clearActionFeedback()
+                    }
             }
         }
     }
@@ -77,11 +93,7 @@ struct PlayerView: View {
                     timeline(track, at: .now)
                 }
 
-                if !isNotch, showsVolume, let volume = track.options.volume {
-                    volumeControls(volume)
-                } else {
-                    transport(track)
-                }
+                transport(track)
             }
             .frame(maxWidth: .infinity)
         }
@@ -108,11 +120,16 @@ struct PlayerView: View {
                         .setFavorite(!favorite), tint: favorite ? .pink : .white.opacity(0.84))
                     .frame(width: 25)
             }
+            if let openPlaylistMenu {
+                symbolButton("Track Actions", symbol: "ellipsis", tint: .white.opacity(0.88), action: openPlaylistMenu)
+                    .background(.white.opacity(0.11), in: Circle())
+                    .frame(width: 26)
+            }
         }
     }
 
     private var artwork: some View {
-        let size: CGFloat = isNotch ? 86 : 100
+        let size: CGFloat = isNotch ? 86 : 110
         return ZStack {
             Rectangle().fill(.white.opacity(0.12))
             if let image = artworkStore?.current?.image {
@@ -167,6 +184,9 @@ struct PlayerView: View {
         let secondary = Color.white.opacity(0.68)
         let playing = track.playback == .playing
         return HStack(spacing: 2) {
+            if let openOutputMenu {
+                symbolButton("AirPlay", symbol: "airplay.audio", tint: secondary, size: 13, action: openOutputMenu)
+            }
             if !isNotch, let shuffle = track.options.shuffle {
                 control(shuffle ? "Turn Shuffle Off" : "Turn Shuffle On", symbol: "shuffle",
                         .setShuffle(!shuffle), tint: shuffle ? .orange : secondary)
@@ -182,30 +202,12 @@ struct PlayerView: View {
                     tint: primary, size: 15)
             if !isNotch, let repeatMode = track.options.repeatMode {
                 let label = switch repeatMode {
-                case .off: "Repeat Off"
-                case .all: "Repeat All"
-                case .one: "Repeat One"
+                case .off: "Loop Off"
+                case .all: "Loop All"
+                case .one: "Loop One"
                 }
                 control(label, symbol: repeatMode == .one ? "repeat.1" : "repeat", .setRepeat(repeatMode.next),
                         tint: repeatMode == .off ? secondary : .orange)
-            }
-            if !isNotch, let volume = track.options.volume {
-                symbolButton("Volume", symbol: volume == 0 ? "speaker.slash.fill" : "speaker.wave.2.fill", tint: secondary) {
-                    showsVolume = true
-                }
-            }
-        }
-    }
-
-    private func volumeControls(_ volume: Int) -> some View {
-        HStack(spacing: 4) {
-            control("Lower Music Volume", symbol: "minus", .setVolume(volume - 5), enabled: volume > 0, tint: .white)
-            Text("\(volume)%")
-                .font(.system(size: 10, weight: .semibold).monospacedDigit())
-                .accessibilityLabel("Music volume \(volume) percent")
-            control("Raise Music Volume", symbol: "plus", .setVolume(volume + 5), enabled: volume < 100, tint: .white)
-            symbolButton("Back to Transport", symbol: "speaker.wave.2.fill", tint: .white.opacity(0.68)) {
-                showsVolume = false
             }
         }
     }

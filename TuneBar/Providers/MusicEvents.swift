@@ -58,6 +58,8 @@ protocol MusicEvents: Sendable {
     func read(_ session: MusicSession) async throws -> MediaSnapshot?
     func send(_ command: MediaCommand, track: TrackIdentity, session: MusicSession) async throws
     func artwork(for track: TrackIdentity, session: MusicSession) async throws -> Data?
+    func playlists(_ session: MusicSession) async throws -> [MusicPlaylist]
+    func outputs(_ session: MusicSession) async throws -> [MusicOutput]
 }
 
 final class NativeMusicEvents: MusicEvents, Sendable {
@@ -86,6 +88,14 @@ final class NativeMusicEvents: MusicEvents, Sendable {
         try await onQueue { try Transaction(session: session).send(command, expectedTrack: track) }
     }
 
+    func playlists(_ session: MusicSession) async throws -> [MusicPlaylist] {
+        try await onQueue { try Transaction(session: session).playlists() }
+    }
+
+    func outputs(_ session: MusicSession) async throws -> [MusicOutput] {
+        try await onQueue { try Transaction(session: session).outputs() }
+    }
+
     private func onQueue<Value: Sendable>(_ work: @escaping @Sendable () throws -> Value) async throws -> Value {
         try await withCheckedThrowingContinuation { continuation in
             queue.async { continuation.resume(with: Result(catching: work)) }
@@ -108,7 +118,15 @@ private struct Transaction {
         case shuffle = 0x70536845        // pShE
         case repeatMode = 0x70527074     // pRpt
         case favorite = 0x704c6f76       // pLov
-        case volume = 0x70566f6c         // pVol
+        case properties = 0x70414c4c     // pALL
+        case currentOutputs = 0x70415044 // pAPD
+        case id = 0x49442020             // ID
+        case specialKind = 0x7053704b    // pSpK
+        case smart = 0x70536d74          // pSmt
+        case genius = 0x70476e73         // pGns
+        case available = 0x70417661      // pAva
+        case supportsAudio = 0x70417564  // pAud
+        case selected = 0x73656c63       // selc
     }
 
     private let session: MusicSession
@@ -133,8 +151,7 @@ private struct Transaction {
         let options = MusicOptions(
             shuffle: (try? field(.shuffle)?.coerce(toDescriptorType: DescType(typeBoolean)))?.booleanValue,
             repeatMode: (try? field(.repeatMode)).flatMap { Self.repeatMode(for: $0.enumCodeValue) },
-            favorite: (try? field(.favorite, of: track)?.coerce(toDescriptorType: DescType(typeBoolean)))?.booleanValue,
-            volume: (try? field(.volume)?.coerce(toDescriptorType: DescType(typeSInt32))).map { Int($0.int32Value) }
+            favorite: (try? field(.favorite, of: track)?.coerce(toDescriptorType: DescType(typeBoolean)))?.booleanValue
         )
         guard let after = try currentTrack(), track.data == after.data else {
             throw MusicEventError.trackChanged
@@ -183,6 +200,15 @@ private struct Transaction {
     }
 
     func send(_ command: MediaCommand, expectedTrack: TrackIdentity) throws {
+        switch command {
+        case .addToPlaylist(let playlist):
+            try addTrack(expectedTrack, to: playlist)
+            return
+        case .selectOutput(let output):
+            try selectOutput(output, expectedTrack: expectedTrack)
+            return
+        default: break
+        }
         let transportID: AEEventID? = switch command {
         case .play: 0x506c6179 // Play
         case .pause: 0x50617573 // Paus
@@ -191,10 +217,7 @@ private struct Transaction {
         default: nil
         }
         if let transportID {
-            guard let track = try currentTrack(), try identity(of: track) == expectedTrack,
-                  let after = try currentTrack(), track.data == after.data else {
-                throw MusicEventError.trackChanged
-            }
+            _ = try checkedTrack(expectedTrack)
             _ = try reply(to: makeEvent(class: 0x686f6f6b, id: transportID)) // hook
             return
         }
@@ -224,13 +247,102 @@ private struct Transaction {
             }
             try set(.favorite, to: NSAppleEventDescriptor(boolean: value), of: track)
             return
-        case .setVolume(let value):
-            guard snapshot.options.volume != nil else { throw MusicEventError.unsupported }
-            try set(.volume, to: NSAppleEventDescriptor(int32: Int32(min(max(0, value), 100))))
-            return
         default:
             throw MusicEventError.unsupported
         }
+    }
+
+    private static let playlistClass: DescType = 0x63557350 // cUsP
+    private static let outputClass: DescType = 0x63415044 // cAPD
+
+    func playlists() throws -> [MusicPlaylist] {
+        try records(of: Self.playlistClass).compactMap(Self.playlist).sorted {
+            $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
+    }
+
+    func outputs() throws -> [MusicOutput] {
+        try records(of: Self.outputClass).compactMap(Self.output)
+    }
+
+    private static func playlist(_ record: NSAppleEventDescriptor) -> MusicPlaylist? {
+        guard record.forKeyword(Property.specialKind.rawValue)?.enumCodeValue == 0x6b4e6f6e, // kNon
+              record.forKeyword(Property.smart.rawValue)?.booleanValue == false,
+              record.forKeyword(Property.genius.rawValue)?.booleanValue == false,
+              let id = record.forKeyword(Property.id.rawValue)?.int32Value,
+              let name = record.forKeyword(Property.title.rawValue)?.stringValue, !name.isEmpty,
+              let key = record.forKeyword(Property.persistentID.rawValue)?.stringValue, !key.isEmpty else { return nil }
+        return MusicPlaylist(id: id, name: name, persistentID: key)
+    }
+
+    private static func output(_ record: NSAppleEventDescriptor) -> MusicOutput? {
+        guard record.forKeyword(Property.available.rawValue)?.booleanValue == true,
+              record.forKeyword(Property.supportsAudio.rawValue)?.booleanValue == true,
+              let id = record.forKeyword(Property.id.rawValue)?.int32Value,
+              let name = record.forKeyword(Property.title.rawValue)?.stringValue, !name.isEmpty,
+              let selected = record.forKeyword(Property.selected.rawValue)?.booleanValue else { return nil }
+        return MusicOutput(id: id, name: name, selected: selected)
+    }
+
+    private func addTrack(_ expectedTrack: TrackIdentity, to playlist: MusicPlaylist) throws {
+        let destination = try object(Self.playlistClass, id: playlist.id)
+        guard let record = try field(.properties, of: destination),
+              let current = Self.playlist(record), current.persistentID == playlist.persistentID else {
+            throw MusicEventError.unsupported
+        }
+        let track = try checkedTrack(expectedTrack)
+        let insertion = NSAppleEventDescriptor.record()
+        insertion.setDescriptor(destination, forKeyword: AEKeyword(keyAEObject))
+        insertion.setDescriptor(NSAppleEventDescriptor(enumCode: DescType(kAEEnd)), forKeyword: AEKeyword(keyAEPosition))
+        guard let location = insertion.coerce(toDescriptorType: DescType(typeInsertionLoc)) else {
+            throw MusicEventError.malformedReply
+        }
+        let event = makeEvent(class: AEEventClass(kAECoreSuite), id: AEEventID(kAEClone))
+        event.setParam(track, forKeyword: AEKeyword(keyDirectObject))
+        event.setParam(location, forKeyword: AEKeyword(keyAEInsertHere))
+        _ = try reply(to: event)
+    }
+
+    private func selectOutput(_ output: MusicOutput, expectedTrack: TrackIdentity) throws {
+        let destination = try object(Self.outputClass, id: output.id)
+        guard let record = try field(.properties, of: destination),
+              let current = Self.output(record), current.name == output.name else {
+            throw MusicEventError.unsupported
+        }
+        _ = try checkedTrack(expectedTrack)
+        let selection = NSAppleEventDescriptor.list()
+        selection.insert(destination, at: 1)
+        try set(.currentOutputs, to: selection)
+    }
+
+    private func checkedTrack(_ expectedTrack: TrackIdentity) throws -> NSAppleEventDescriptor {
+        guard let track = try currentTrack(), try identity(of: track) == expectedTrack,
+              let after = try currentTrack(), track.data == after.data else {
+            throw MusicEventError.trackChanged
+        }
+        return track
+    }
+
+    private func object(_ type: DescType, id: Int32) throws -> NSAppleEventDescriptor {
+        try objectSpecifier(
+            desiredClass: type, keyForm: DescType(formUniqueID), keyData: NSAppleEventDescriptor(int32: id),
+            container: NSAppleEventDescriptor.null()
+        )
+    }
+
+    private func records(of type: DescType) throws -> [NSAppleEventDescriptor] {
+        let ordinal = NSAppleEventDescriptor(enumCode: DescType(kAEAll))
+        guard let all = NSAppleEventDescriptor(descriptorType: DescType(typeAbsoluteOrdinal), data: ordinal.data) else {
+            throw MusicEventError.malformedReply
+        }
+        let collection = try objectSpecifier(
+            desiredClass: type, keyForm: DescType(formAbsolutePosition),
+            keyData: all, container: NSAppleEventDescriptor.null()
+        )
+        guard let list = try field(.properties, of: collection), list.descriptorType == typeAEList else {
+            throw MusicEventError.malformedReply
+        }
+        return (0..<list.numberOfItems).compactMap { list.atIndex($0 + 1) }
     }
 
     private static let repeatCodes: [MusicRepeat: DescType] = [

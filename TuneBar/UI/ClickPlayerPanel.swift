@@ -3,7 +3,7 @@ import OSLog
 import SwiftUI
 
 enum PlayerPlacement {
-    static let clickSize = CGSize(width: 330, height: 122)
+    static let clickSize = CGSize(width: 356, height: 136)
 
     static func iconLeadingX(for buttonFrame: CGRect, imageWidth: CGFloat, activationPoint: CGPoint?) -> CGFloat {
         let center: CGFloat
@@ -38,6 +38,7 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
     private weak var anchor: NSStatusBarButton?
     private var mouseMonitor: Any?
     private var localMonitor: Any?
+    private var activeMenu: NSMenu?
     private let logger = Logger(subsystem: "local.tunebar.app", category: "ClickPlayer")
     var onVisibilityChange: (Bool) -> Void = { _ in }
     var isVisible: Bool { window?.isVisible == true }
@@ -87,6 +88,7 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
 
     func dismiss() {
         guard let window else { return }
+        activeMenu?.cancelTracking()
         if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
         if let localMonitor { NSEvent.removeMonitor(localMonitor) }
         mouseMonitor = nil
@@ -101,8 +103,18 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        guard let window, notification.object as? NSWindow === window else { return }
+        guard activeMenu == nil, let window, notification.object as? NSWindow === window else { return }
         dismissForExternalClick(at: NSEvent.mouseLocation)
+    }
+
+    func popUp(_ menu: NSMenu, at point: CGPoint) {
+        guard let window, isVisible, activeMenu == nil else { return }
+        let location = window.frame.contains(point) ? point
+            : CGPoint(x: window.frame.maxX - 18, y: window.frame.midY)
+        activeMenu = menu
+        defer { activeMenu = nil }
+        menu.popUp(positioning: nil, at: location, in: nil)
+        if self.window === window { window.makeKey() }
     }
 
     private func installMonitors() {
@@ -112,7 +124,7 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
             MainActor.assumeIsolated { self?.dismissForExternalClick(at: point) }
         }
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: [clicks, .keyDown]) { [weak self] event in
-            guard let self else { return event }
+            guard let self, self.activeMenu == nil else { return event }
             if event.type == .keyDown {
                 if event.keyCode == 53, event.window === self.window {
                     self.dismiss()
@@ -127,6 +139,7 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
     }
 
     func dismissForExternalClick(at point: CGPoint) {
+        guard activeMenu == nil else { return }
         if let anchor, let buttonWindow = anchor.window {
             let buttonFrame = buttonWindow.convertToScreen(anchor.convert(anchor.bounds, to: nil))
             if buttonFrame.contains(point) { return }
