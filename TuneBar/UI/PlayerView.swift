@@ -46,16 +46,8 @@ struct PlayerView: View {
 
     private var background: some View {
         let tint = artworkStore?.tint
-        let color = Color(red: tint?.red ?? 0.48, green: tint?.green ?? 0.28, blue: tint?.blue ?? 0.24)
-        return LinearGradient(
-            colors: [Color(red: 0.17, green: 0.125, blue: 0.13), Color(red: 0.09, green: 0.066, blue: 0.073)],
-            startPoint: .top, endPoint: .bottomTrailing
-        )
-        .overlay {
-            LinearGradient(colors: [color.opacity(0.46), color.opacity(0.10)],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-        }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.4), value: tint)
+        return PlayerArtworkPalette(tint: tint).background
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.4), value: tint)
     }
 
     private var idleView: some View {
@@ -183,9 +175,9 @@ struct PlayerView: View {
     private func transport(_ track: MediaSnapshot) -> some View {
         let primary = Color.white.opacity(0.94)
         let secondary = Color.white.opacity(0.68)
-        let accent = playbackAccent
+        let accent = PlayerArtworkPalette(tint: artworkStore?.tint).accent
         let playing = track.playback == .playing
-        return HStack(spacing: isNotch ? 10 : 4) {
+        return HStack(spacing: isNotch ? 10 : 6) {
             if let openOutputMenu {
                 let active = outputPicker?.isPresented == true
                 symbolButton("Audio Output", symbol: "airplay.audio", tint: active ? accent : secondary,
@@ -196,17 +188,20 @@ struct PlayerView: View {
                         .setShuffle(!shuffle), tint: shuffle ? accent : secondary, active: shuffle)
                     .transition(.opacity.combined(with: .scale(scale: 0.8)))
             }
-            Spacer(minLength: 0)
-            control("Previous Track", symbol: "backward.fill", .previous, enabled: track.capabilities.canPrevious,
-                    tint: primary, size: 15, showsBackground: false)
-            control(
-                playing ? "Pause" : "Play", symbol: playing ? "pause.fill" : "play.fill",
-                playing ? .pause : .play, enabled: playing ? track.capabilities.canPause : track.capabilities.canPlay,
-                tint: primary, size: 18, prominent: true, showsBackground: false
-            )
-            control("Next Track", symbol: "forward.fill", .next, enabled: track.capabilities.canNext,
-                    tint: primary, size: 15, showsBackground: false)
-            Spacer(minLength: 0)
+            if track.capabilities.canPrevious {
+                control("Previous Track", symbol: "backward.fill", .previous,
+                        tint: primary, size: 15, showsBackground: false)
+            }
+            if playing ? track.capabilities.canPause : track.capabilities.canPlay {
+                control(
+                    playing ? "Pause" : "Play", symbol: playing ? "pause.fill" : "play.fill",
+                    playing ? .pause : .play, tint: primary, size: 18, prominent: true, showsBackground: false
+                )
+            }
+            if track.capabilities.canNext {
+                control("Next Track", symbol: "forward.fill", .next,
+                        tint: primary, size: 15, showsBackground: false)
+            }
             if !isNotch, let repeatMode = track.options.repeatMode {
                 let label = switch repeatMode {
                 case .off: "Loop Off"
@@ -215,14 +210,13 @@ struct PlayerView: View {
                 }
                 control(label, symbol: repeatMode == .one ? "repeat.1" : "repeat", .setRepeat(repeatMode.next),
                         tint: repeatMode == .off ? secondary : accent, active: repeatMode != .off)
+                    .transition(.opacity.combined(with: .scale(scale: 0.8)))
             }
         }
+        .frame(maxWidth: .infinity)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: track.options.shuffle != nil)
-    }
-
-    private var playbackAccent: Color {
-        guard let rgb = artworkStore?.tint else { return .white }
-        return Color(red: rgb.red * 0.6 + 0.4, green: rgb.green * 0.6 + 0.4, blue: rgb.blue * 0.6 + 0.4)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: track.options.repeatMode != nil)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: track.capabilities)
     }
 
     private func control(
@@ -272,6 +266,27 @@ struct PlayerView: View {
         let minutes = whole / 60
         let remainder = whole % 60
         return "\(minutes):\(remainder < 10 ? "0" : "")\(remainder)"
+    }
+}
+
+struct PlayerArtworkPalette {
+    let tint: TrackArtwork.RGB?
+
+    var accent: Color {
+        guard let tint else { return .white }
+        return Color(red: tint.red * 0.6 + 0.4, green: tint.green * 0.6 + 0.4, blue: tint.blue * 0.6 + 0.4)
+    }
+
+    var background: some View {
+        let color = Color(red: tint?.red ?? 0.48, green: tint?.green ?? 0.28, blue: tint?.blue ?? 0.24)
+        return LinearGradient(
+            colors: [Color(red: 0.17, green: 0.125, blue: 0.13), Color(red: 0.09, green: 0.066, blue: 0.073)],
+            startPoint: .top, endPoint: .bottomTrailing
+        )
+        .overlay {
+            LinearGradient(colors: [color.opacity(0.46), color.opacity(0.10)],
+                           startPoint: .topLeading, endPoint: .bottomTrailing)
+        }
     }
 }
 

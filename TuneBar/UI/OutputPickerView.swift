@@ -15,13 +15,15 @@ final class OutputPickerState {
 
 struct OutputPickerAttachment: View {
     let state: OutputPickerState
+    let artwork: ArtworkStore?
     let close: () -> Void
     let select: (MusicOutput) -> Void
     let openSettings: () -> Void
 
     var body: some View {
         if state.isPresented {
-            OutputPickerView(state: state, close: close, select: select, openSettings: openSettings)
+            OutputPickerView(state: state, palette: PlayerArtworkPalette(tint: artwork?.tint),
+                             close: close, select: select, openSettings: openSettings)
                 .transition(.opacity)
         }
     }
@@ -31,11 +33,13 @@ struct OutputPickerView: View {
     static let height: CGFloat = 258
     static let spacing: CGFloat = 8
     let state: OutputPickerState
+    let palette: PlayerArtworkPalette
     let close: () -> Void
     let select: (MusicOutput) -> Void
     let openSettings: () -> Void
 
-    private let accent = Color(red: 0.50, green: 0.76, blue: 1)
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var accent: Color { palette.accent }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -104,14 +108,13 @@ struct OutputPickerView: View {
         .padding(13)
         .frame(width: PlayerPlacement.clickSize.width, height: Self.height)
         .background {
-            RoundedRectangle(cornerRadius: 17)
-                .fill(LinearGradient(colors: [Color(red: 0.12, green: 0.17, blue: 0.24),
-                                              Color(red: 0.09, green: 0.10, blue: 0.13)],
-                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+            palette.background
+                .clipShape(RoundedRectangle(cornerRadius: 17))
                 .overlay {
                     RoundedRectangle(cornerRadius: 17).strokeBorder(.white.opacity(0.12), lineWidth: 1)
                 }
         }
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.4), value: palette.tint)
         .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .contain)
     }

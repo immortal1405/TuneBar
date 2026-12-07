@@ -47,7 +47,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         store?.onTrackChange = { [weak self] track in
-            self?.artworkStore?.update(to: track)
+            let snapshot = self?.store?.state.snapshot
+            self?.artworkStore?.update(to: track, artist: snapshot?.artist, album: snapshot?.album)
             self?.notchPanel.setTrackReady(track != nil)
             if self?.outputPicker.isPresented == true { self?.closeOutputPicker() }
         }
@@ -182,6 +183,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
                 .clipShape(RoundedRectangle(cornerRadius: 16))
             OutputPickerAttachment(
                 state: outputPicker,
+                artwork: artworkStore,
                 close: { [weak self] in self?.closeOutputPicker() },
                 select: { [weak self] route in self?.selectOutput(route) },
                 openSettings: { [weak self] in self?.openSoundSettings() }
@@ -288,7 +290,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
                     Task { await provider.select(id) }
                 },
                 retry: { [weak self] in self?.musicProvider?.retry() },
-                onNotchHoverChange: { [weak self] enabled in self?.notchPanel.isEnabled = enabled }
+                onNotchHoverChange: { [weak self] enabled in self?.notchPanel.isEnabled = enabled },
+                onCatalogLookupChange: { [weak self] enabled in self?.artworkStore?.setCatalogLookupEnabled(enabled) }
             ))
             let window = NSWindow(contentViewController: controller)
             window.title = "TuneBar Settings"
