@@ -110,6 +110,36 @@ struct MusicProviderTests {
     }
 
     @Test @MainActor
+    func seekWaitsForReadbackWithoutSendingTheCommandAgain() async throws {
+        let events = ControlledMusicEvents(seekReadDelay: 1)
+        let provider = MusicMediaProvider(events: events)
+        defer { provider.stopMonitoring() }
+        var updates = provider.updates().makeAsyncIterator()
+        provider.setProcess(MusicProcess(pid: 107, launchedAt: nil))
+        let track = try #require(await nextTrack(from: &updates))
+
+        try await provider.send(.seek(seconds: 60), expectedTrack: track.identity)
+        #expect(await nextTrack(from: &updates)?.positionSeconds == 60)
+        #expect(await events.seekCount == 1)
+    }
+
+    @Test @MainActor
+    func anIgnoredSeekReportsFailureAndKeepsTheConfirmedPosition() async throws {
+        let events = ControlledMusicEvents(seekReadDelay: nil)
+        let provider = MusicMediaProvider(events: events)
+        defer { provider.stopMonitoring() }
+        var updates = provider.updates().makeAsyncIterator()
+        provider.setProcess(MusicProcess(pid: 108, launchedAt: nil))
+        let track = try #require(await nextTrack(from: &updates))
+
+        await #expect(throws: MusicEventError.seekUnconfirmed) {
+            try await provider.send(.seek(seconds: 60), expectedTrack: track.identity)
+        }
+        #expect(await nextTrack(from: &updates)?.positionSeconds == 10)
+        #expect(await events.seekCount == 1)
+    }
+
+    @Test @MainActor
     func artworkRecoversWhenMusicInitiallyReturnsNoCover() async throws {
         let png = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jR1sAAAAASUVORK5CYII="))
         let events = ControlledMusicEvents(delayedArtwork: png)
@@ -146,6 +176,11 @@ private actor ControlledMusicEvents: MusicEvents {
     private let startedContinuation: AsyncStream<MusicSession>.Continuation
     let started: AsyncStream<MusicSession>
     private var playback: PlaybackState = .playing
+    private let seekReadDelay: Int?
+    private var seekReadbacks = 0
+    private var seekTarget: Double?
+    private var position = 10.0
+    private(set) var seekCount = 0
     private var nextTransition: Int?
     private var holdsNextSnapshot = false
     private(set) var readCount = 0
@@ -153,11 +188,12 @@ private actor ControlledMusicEvents: MusicEvents {
     private(set) var artworkReads = 0
 
     init(readError: MusicEventError? = nil, authorizationError: MusicEventError? = nil,
-         holdFirstRead: Bool = false, delayedArtwork: Data? = nil) {
+         holdFirstRead: Bool = false, delayedArtwork: Data? = nil, seekReadDelay: Int? = nil) {
         self.readError = readError
         self.authorizationError = authorizationError
         self.holdFirstRead = holdFirstRead
         self.delayedArtwork = delayedArtwork
+        self.seekReadDelay = seekReadDelay
         (started, startedContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
     }
 
@@ -181,10 +217,17 @@ private actor ControlledMusicEvents: MusicEvents {
             nextTransition = 2
             return nil
         }
+        if let seekTarget, let seekReadDelay {
+            if seekReadbacks >= seekReadDelay {
+                position = seekTarget
+                self.seekTarget = nil
+            }
+            seekReadbacks += 1
+        }
         let snapshot = MediaSnapshot(
             identity: TrackIdentity(sessionGeneration: session.generation, itemKey: "pid:\(session.process.pid)\(nextTransition == 2 ? ":next" : "")"),
             title: "Example", artist: nil, album: nil, durationSeconds: 180,
-            positionSeconds: 10, sampledAt: .now, playback: playback,
+            positionSeconds: position, sampledAt: .now, playback: playback,
             capabilities: MediaCapabilities(canPlay: true, canPause: true, canNext: true, canPrevious: true, canSeek: true)
         )
         if holdsNextSnapshot {
@@ -197,6 +240,11 @@ private actor ControlledMusicEvents: MusicEvents {
     func send(_ command: MediaCommand, track: TrackIdentity, session: MusicSession) {
         if case .pause = command { playback = .paused }
         if case .next = command { nextTransition = 0 }
+        if case .seek(let seconds) = command {
+            seekCount += 1
+            seekReadbacks = 0
+            seekTarget = seconds
+        }
     }
 
     func artwork(for track: TrackIdentity, session: MusicSession) -> Data? {

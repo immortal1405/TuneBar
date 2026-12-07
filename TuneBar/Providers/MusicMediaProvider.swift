@@ -154,8 +154,14 @@ final class MusicMediaProvider: MediaProvider {
         guard !Task.isCancelled else {
             throw MusicEventError.trackChanged
         }
+        let seekDuration = state.snapshot?.durationSeconds
         do {
             try await events.send(command, track: expectedTrack, session: session)
+            if case .seek(let seconds) = command, let seekDuration {
+                try await confirmSeek(to: min(seekDuration, max(0, seconds)), track: expectedTrack, session: session)
+                refreshed = true
+                return
+            }
             if let (setting, matches) = confirmation(for: command) {
                 for delay in [Duration.zero, .milliseconds(65), .milliseconds(110)] {
                     if delay != .zero { try await Task.sleep(for: delay) }
@@ -172,17 +178,13 @@ final class MusicMediaProvider: MediaProvider {
                 throw MusicEventError.settingUnconfirmed(setting)
             }
             switch command {
-            case .play, .pause, .seek, .next, .previous:
+            case .play, .pause, .next, .previous:
                 if let snapshot = try? await events.readAfterCommand(session),
                    self.session == session {
                     switch command {
                     case .play: refreshed = snapshot.identity == expectedTrack && snapshot.playback == .playing
                     case .pause: refreshed = snapshot.identity == expectedTrack && snapshot.playback == .paused
                     case .next, .previous: refreshed = snapshot.identity != expectedTrack
-                    case let .seek(seconds):
-                        if let duration = snapshot.durationSeconds, let position = snapshot.positionSeconds {
-                            refreshed = snapshot.identity == expectedTrack && abs(position - min(duration, max(0, seconds))) < 1
-                        }
                     default: break
                     }
                     if refreshed { publish(.ready(snapshot)) }
@@ -201,6 +203,33 @@ final class MusicMediaProvider: MediaProvider {
             }
             throw error
         }
+    }
+
+    private func confirmSeek(to target: Double, track: TrackIdentity, session: MusicSession) async throws {
+        let acceptedAt = ContinuousClock.now
+        var latest: MediaSnapshot?
+        for delay in [Duration.zero, .milliseconds(100), .milliseconds(270), .milliseconds(500)] {
+            if delay != .zero { try await Task.sleep(for: delay) }
+            guard self.session == session else { throw MusicEventError.trackChanged }
+            let snapshot = try await events.readAfterCommand(session)
+            guard self.session == session else { throw MusicEventError.trackChanged }
+            guard let snapshot else { continue }
+            guard snapshot.identity == track else {
+                publish(.ready(snapshot))
+                throw MusicEventError.trackChanged
+            }
+            latest = snapshot
+            guard let position = snapshot.positionSeconds else { continue }
+            let age = acceptedAt.duration(to: snapshot.sampledAt).components
+            let elapsed = snapshot.playback == .playing ? max(0, Double(age.seconds) + Double(age.attoseconds) / 1e18) : 0
+            let projected = min(snapshot.durationSeconds ?? .infinity, target + elapsed)
+            if abs(position - projected) <= 1.25 {
+                publish(.ready(snapshot))
+                return
+            }
+        }
+        if let latest { publish(.ready(latest)) }
+        throw MusicEventError.seekUnconfirmed
     }
 
     private func confirmation(for command: MediaCommand) -> (String, (MusicOptions) -> Bool)? {
