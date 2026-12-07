@@ -5,6 +5,11 @@ import SwiftUI
 enum PlayerPlacement {
     static let clickSize = CGSize(width: 356, height: 136)
 
+    static func outputMenuOrigin(in panel: CGRect, activationPoint: CGPoint) -> CGPoint {
+        let x = panel.contains(activationPoint) ? activationPoint.x : panel.minX + 12
+        return CGPoint(x: x, y: panel.minY - 8)
+    }
+
     static func iconLeadingX(for buttonFrame: CGRect, imageWidth: CGFloat, activationPoint: CGPoint?) -> CGFloat {
         let center: CGFloat
         if let activationPoint, !buttonFrame.insetBy(dx: -4, dy: -4).contains(activationPoint) {
@@ -107,10 +112,9 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
         dismissForExternalClick(at: NSEvent.mouseLocation)
     }
 
-    func popUp(_ menu: NSMenu, at point: CGPoint) {
+    func popUpOutputMenu(_ menu: NSMenu, at point: CGPoint) {
         guard let window, isVisible, activeMenu == nil else { return }
-        let location = window.frame.contains(point) ? point
-            : CGPoint(x: window.frame.maxX - 18, y: window.frame.midY)
+        let location = PlayerPlacement.outputMenuOrigin(in: window.frame, activationPoint: point)
         activeMenu = menu
         defer { activeMenu = nil }
         menu.popUp(positioning: nil, at: location, in: nil)

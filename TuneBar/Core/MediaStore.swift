@@ -12,6 +12,7 @@ final class MediaStore {
     private let provider: any MediaProvider
     private var observation: Task<Void, Never>?
     var onTrackChange: ((TrackIdentity?) -> Void)?
+    var onPlaybackChange: ((PlaybackState?) -> Void)?
 
     init(provider: any MediaProvider, initial: ProviderState) {
         self.provider = provider
@@ -20,10 +21,13 @@ final class MediaStore {
             for await state in await provider.updates() {
                 guard let self else { return }
                 let previousTrack = self.state.snapshot?.identity
+                let previousPlayback = self.state.snapshot?.playback
                 if self.state != state { self.commandError = nil }
                 self.state = state
                 let track = state.snapshot?.identity
                 if track != previousTrack { self.onTrackChange?(track) }
+                let playback = state.snapshot?.playback
+                if playback != previousPlayback { self.onPlaybackChange?(playback) }
             }
         }
     }
@@ -40,10 +44,8 @@ final class MediaStore {
         defer { isSending = false }
         do {
             try await provider.send(command, expectedTrack: identity)
-            switch command {
-            case .addToPlaylist(let playlist): actionFeedback = "Added to \(playlist.name)"
-            case .selectOutput(let output): actionFeedback = "Music output: \(output.name)"
-            default: break
+            if case .selectOutput(let output) = command {
+                actionFeedback = "Music output: \(output.name)"
             }
         } catch {
             commandError = error.localizedDescription

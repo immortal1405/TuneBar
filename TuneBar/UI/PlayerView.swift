@@ -6,7 +6,6 @@ struct PlayerView: View {
     var retry: (() -> Void)?
     var artworkStore: ArtworkStore?
     var isNotch = false
-    var openPlaylistMenu: (() -> Void)?
     var openOutputMenu: (() -> Void)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -119,11 +118,6 @@ struct PlayerView: View {
                 control(favorite ? "Remove Favorite" : "Favorite", symbol: favorite ? "heart.fill" : "heart",
                         .setFavorite(!favorite), tint: favorite ? .pink : .white.opacity(0.84))
                     .frame(width: 25)
-            }
-            if let openPlaylistMenu {
-                symbolButton("Track Actions", symbol: "ellipsis", tint: .white.opacity(0.88), action: openPlaylistMenu)
-                    .background(.white.opacity(0.11), in: Circle())
-                    .frame(width: 26)
             }
         }
     }

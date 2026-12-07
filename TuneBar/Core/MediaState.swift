@@ -35,12 +35,6 @@ struct MusicOptions: Equatable, Sendable {
     var favorite: Bool?
 }
 
-struct MusicPlaylist: Identifiable, Equatable, Sendable {
-    let id: Int32
-    let name: String
-    let persistentID: String
-}
-
 struct MusicOutput: Identifiable, Equatable, Sendable {
     let id: Int32
     let name: String
@@ -120,7 +114,6 @@ enum MediaCommand: Sendable {
     case setShuffle(Bool)
     case setRepeat(MusicRepeat)
     case setFavorite(Bool)
-    case addToPlaylist(MusicPlaylist)
     case selectOutput(MusicOutput)
 }
 

@@ -5,6 +5,51 @@ import Testing
 
 struct PlayerPlacementTests {
     @Test @MainActor
+    func artworkDiscKeepsItsRimWhenRotationStops() throws {
+        let context = try #require(CGContext(
+            data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        let image = try #require(context.makeImage())
+        let disc = StatusDiscView()
+        disc.setImage(image)
+        disc.setSpinning(true)
+        let picture = try #require(disc.layer?.sublayers?.first)
+        #expect(!disc.isHidden)
+        #expect(picture.animation(forKey: "discRotation") != nil)
+        disc.setSpinning(false)
+        #expect(picture.animation(forKey: "discRotation") == nil)
+        #expect(disc.layer?.borderWidth == 0.75)
+    }
+
+    @Test @MainActor
+    func statusWaveformStaysVisibleWhenPausedAndStopsPulsing() {
+        let waveform = StatusWaveformView()
+        waveform.update(.playing, reduceMotion: false)
+        #expect(!waveform.isHidden)
+        #expect(waveform.layer?.sublayers?.allSatisfy { $0.animation(forKey: "waveformPulse") != nil } == true)
+
+        waveform.update(.paused, reduceMotion: false)
+        #expect(!waveform.isHidden)
+        #expect(waveform.layer?.sublayers?.allSatisfy { $0.animationKeys()?.isEmpty != false } == true)
+
+        waveform.update(.playing, reduceMotion: true)
+        #expect(!waveform.isHidden)
+        #expect(waveform.layer?.sublayers?.allSatisfy { $0.animationKeys()?.isEmpty != false } == true)
+
+        waveform.update(nil, reduceMotion: false)
+        #expect(waveform.isHidden)
+    }
+
+    @Test
+    func outputMenuOpensBelowThePlayerForMouseAndKeyboardActivation() {
+        let panel = CGRect(x: 1200, y: 938, width: 356, height: 136)
+        let click = CGPoint(x: 1346, y: 967)
+        #expect(PlayerPlacement.outputMenuOrigin(in: panel, activationPoint: click) == CGPoint(x: 1346, y: 930))
+        #expect(PlayerPlacement.outputMenuOrigin(in: panel, activationPoint: .zero) == CGPoint(x: 1212, y: 930))
+    }
+
+    @Test @MainActor
     func outsideClickDismissesThePanelAndLeavesTheStatusButtonToItsToggle() throws {
         let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         defer { NSStatusBar.system.removeStatusItem(status) }

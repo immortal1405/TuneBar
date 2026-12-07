@@ -2,7 +2,8 @@ import SwiftUI
 
 struct TrackTextScroll {
     static let gap: CGFloat = 28
-    static let speed: CGFloat = 30
+    static let speed: CGFloat = 20
+    static let startDelay: Duration = .seconds(2)
 
     static func distance(textWidth: CGFloat, availableWidth: CGFloat, reduceMotion: Bool) -> CGFloat? {
         guard !reduceMotion, availableWidth > 0, textWidth > availableWidth + 1 else { return nil }
@@ -71,7 +72,7 @@ struct ScrollingTrackText: View {
         let clock = ContinuousClock()
         do {
             while !Task.isCancelled {
-                try await clock.sleep(for: .seconds(1.1))
+                try await clock.sleep(for: TrackTextScroll.startDelay)
                 withAnimation(.linear(duration: duration)) { offset = distance }
                 try await clock.sleep(for: .seconds(duration))
                 resetOffset()

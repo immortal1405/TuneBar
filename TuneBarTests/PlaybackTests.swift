@@ -115,21 +115,21 @@ struct PlaybackTests {
     }
 
     @Test @MainActor
-    func playlistActionIsBoundToTheTrackForWhichTheMenuWasOpened() async throws {
+    func outputActionIsBoundToTheTrackForWhichTheMenuWasOpened() async throws {
         let active = try #require(fixture("playing").state.snapshot)
         let previous = try #require(fixture("next-track").state.snapshot)
         let provider = RecordingPlayerActions(snapshot: active)
         let store = MediaStore(provider: provider, initial: .ready(active))
         defer { store.stopObserving() }
-        let playlist = MusicPlaylist(id: 1, name: "Example Playlist", persistentID: "playlist")
+        let output = MusicOutput(id: 1, name: "Example Output", selected: false)
 
-        await store.send(.addToPlaylist(playlist), expectedTrack: previous.identity)
+        await store.send(.selectOutput(output), expectedTrack: previous.identity)
         #expect(await provider.sentTracks.isEmpty)
         #expect(store.actionFeedback == "The active track changed.")
 
-        await store.send(.addToPlaylist(playlist), expectedTrack: active.identity)
+        await store.send(.selectOutput(output), expectedTrack: active.identity)
         #expect(await provider.sentTracks == [active.identity])
-        #expect(store.actionFeedback == "Added to Example Playlist")
+        #expect(store.actionFeedback == "Music output: Example Output")
     }
 
     @Test @MainActor

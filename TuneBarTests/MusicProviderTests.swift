@@ -124,7 +124,6 @@ private actor ControlledMusicEvents: MusicEvents {
     }
 
     func artwork(for track: TrackIdentity, session: MusicSession) -> Data? { nil }
-    func playlists(_ session: MusicSession) -> [MusicPlaylist] { [] }
     func outputs(_ session: MusicSession) -> [MusicOutput] { [] }
 
     func setReadError(_ error: MusicEventError?) { readError = error }

@@ -15,6 +15,10 @@ enum TuneBarApplication {
 @MainActor
 private final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
+    private let statusDisc = StatusDiscView()
+    private var statusDiscOffset: NSLayoutConstraint?
+    private let waveform = StatusWaveformView()
+    private let statusArtGap: CGFloat = 4
     private let clickPanel = ClickPlayerPanel()
     private let notchPanel = NotchPlayerPanel()
     private var workspaceObservers: [NSObjectProtocol] = []
@@ -44,6 +48,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.artworkStore?.update(to: track)
             self?.notchPanel.setTrackReady(track != nil)
         }
+        store?.onPlaybackChange = { [weak self] playback in self?.updateStatusPlayback(playback) }
         clickPanel.onVisibilityChange = { [weak self] visible in
             guard let self else { return }
             if !visible { self.playerMenuTask?.cancel() }
@@ -58,7 +63,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             return self.playerView(store: store, isNotch: true)
         }
         observeDisplayContext()
-        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
             let label = previewProvider == nil ? "TuneBar" : "TuneBar Preview"
             button.setAccessibilityLabel(label)
@@ -66,29 +71,61 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             button.target = self
             button.action = #selector(statusItemClicked)
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            waveform.translatesAutoresizingMaskIntoConstraints = false
+            statusDisc.translatesAutoresizingMaskIntoConstraints = false
+            button.addSubview(statusDisc)
+            button.addSubview(waveform)
+            let discOffset = statusDisc.centerXAnchor.constraint(equalTo: button.centerXAnchor)
+            statusDiscOffset = discOffset
+            NSLayoutConstraint.activate([
+                discOffset,
+                statusDisc.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+                statusDisc.widthAnchor.constraint(equalToConstant: StatusDiscView.diameter),
+                statusDisc.heightAnchor.constraint(equalToConstant: StatusDiscView.diameter),
+                waveform.centerXAnchor.constraint(equalTo: button.centerXAnchor, constant: (StatusDiscView.diameter + statusArtGap) / 2),
+                waveform.centerYAnchor.constraint(equalTo: button.centerYAnchor),
+                waveform.widthAnchor.constraint(equalToConstant: StatusWaveformView.width),
+                waveform.heightAnchor.constraint(equalToConstant: StatusWaveformView.height),
+            ])
         }
         statusItem = item
         updateStatusImage(nil)
     }
 
+    private func updateStatusPlayback(_ playback: PlaybackState?) {
+        let wasHidden = waveform.isHidden
+        waveform.update(playback, reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        updateDiscMotion()
+        if waveform.isHidden != wasHidden { updateStatusImage(artworkStore?.current) }
+    }
+
+    private func updateDiscMotion() {
+        let playing = store?.state.snapshot?.playback == .playing
+        statusDisc.setSpinning(playing && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+    }
+
     private func updateStatusImage(_ artwork: TrackArtwork?) {
         guard let button = statusItem?.button else { return }
-        guard let artwork else {
+        statusDisc.setImage(artwork?.image)
+        updateDiscMotion()
+        let trailingSpace = waveform.isHidden ? 0 : statusArtGap + StatusWaveformView.width
+        statusDiscOffset?.constant = -trailingSpace / 2
+        if artwork == nil, waveform.isHidden {
             button.image = NSImage(systemSymbolName: "music.note", accessibilityDescription: nil)
             return
         }
-        let image = NSImage(cgImage: artwork.image, size: .zero)
-        let disc = NSImage(size: CGSize(width: 23, height: 23), flipped: false) { bounds in
-            NSBezierPath(ovalIn: bounds).addClip()
-            let scale = max(bounds.width / image.size.width, bounds.height / image.size.height)
-            let scaled = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-            let rect = CGRect(x: bounds.midX - scaled.width / 2, y: bounds.midY - scaled.height / 2,
-                              width: scaled.width, height: scaled.height)
-            image.draw(in: rect)
+        let size = StatusDiscView.diameter
+        let hasArtwork = artwork != nil
+        let statusImage = NSImage(size: CGSize(width: size + trailingSpace, height: size), flipped: false) { _ in
+            if !hasArtwork {
+                let bounds = CGRect(x: 0, y: 0, width: size, height: size)
+                NSImage(systemSymbolName: "music.note", accessibilityDescription: nil)?
+                    .draw(in: bounds.insetBy(dx: 3, dy: 3))
+            }
             return true
         }
-        disc.isTemplate = false
-        button.image = disc
+        statusImage.isTemplate = !hasArtwork
+        button.image = statusImage
     }
 
     private func startPreview() {
@@ -127,62 +164,65 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func playerView(store: MediaStore, isNotch: Bool = false) -> PlayerView {
-        let showsMenus = !isNotch && musicProvider != nil
+        let showsOutputMenu = !isNotch && musicProvider != nil
         return PlayerView(
             store: store,
             isPreview: previewProvider != nil,
             retry: { [weak self] in self?.musicProvider?.retry() },
             artworkStore: artworkStore,
             isNotch: isNotch,
-            openPlaylistMenu: showsMenus ? { [weak self] in self?.showPlayerMenu(.playlist) } : nil,
-            openOutputMenu: showsMenus ? { [weak self] in self?.showPlayerMenu(.output) } : nil
+            openOutputMenu: showsOutputMenu ? { [weak self] in self?.showOutputMenu() } : nil
         )
     }
 
-    private enum PlayerMenu {
-        case playlist, output
-    }
-
-    private func showPlayerMenu(_ kind: PlayerMenu) {
+    private func showOutputMenu() {
         guard playerMenuTask == nil, let provider = musicProvider, let store,
               let track = store.state.snapshot?.identity else { return }
         let point = NSEvent.mouseLocation
         playerMenuTask = Task { [weak self] in
             guard let self else { return }
             defer { self.playerMenuTask = nil }
+            let discovery = Task.detached(priority: .userInitiated) { try SystemAudioOutput.discover() }
             let menu = NSMenu()
             menu.autoenablesItems = false
+            menu.minimumWidth = 235
+            menu.addItem(.sectionHeader(title: "Music & AirPlay"))
             do {
-                switch kind {
-                case .playlist:
-                    let choices = try await provider.playlists()
-                    let playlistMenu = NSMenu(title: "Add to Playlist")
-                    playlistMenu.autoenablesItems = false
-                    for playlist in choices {
-                        playlistMenu.addItem(PlayerMenuItem(title: playlist.name) {
-                            Task { await store.send(.addToPlaylist(playlist), expectedTrack: track) }
-                        })
+                let outputs = try await provider.outputs()
+                for output in outputs {
+                    let item = PlayerMenuItem(title: output.name) {
+                        Task { await store.send(.selectOutput(output), expectedTrack: track) }
                     }
-                    if choices.isEmpty { playlistMenu.addItem(self.unavailableMenuItem("No editable playlists")) }
-                    let add = NSMenuItem(title: "Add to Playlist", action: nil, keyEquivalent: "")
-                    add.submenu = playlistMenu
-                    menu.addItem(add)
-                case .output:
-                    let outputs = try await provider.outputs()
-                    for output in outputs {
-                        let item = PlayerMenuItem(title: output.name) {
-                            Task { await store.send(.selectOutput(output), expectedTrack: track) }
-                        }
-                        item.state = output.selected ? .on : .off
-                        menu.addItem(item)
-                    }
-                    if outputs.isEmpty { menu.addItem(self.unavailableMenuItem("No Music outputs available")) }
+                    item.image = NSImage(systemSymbolName: "airplay.audio", accessibilityDescription: nil)
+                    item.state = output.selected ? .on : .off
+                    menu.addItem(item)
                 }
+                if outputs.isEmpty { menu.addItem(self.unavailableMenuItem("No Music outputs available")) }
             } catch {
                 menu.addItem(self.unavailableMenuItem(error.localizedDescription))
             }
+            menu.addItem(.separator())
+            menu.addItem(.sectionHeader(title: "Mac Audio Outputs"))
+            if let outputs = try? await discovery.value, !outputs.isEmpty {
+                for output in outputs {
+                    let item = self.unavailableMenuItem(output.name)
+                    item.image = NSImage(systemSymbolName: output.symbol, accessibilityDescription: nil)
+                    item.state = output.isDefault ? .on : .off
+                    menu.addItem(item)
+                }
+            } else {
+                menu.addItem(self.unavailableMenuItem("No Mac outputs found"))
+            }
+            menu.addItem(.separator())
+            let settings = PlayerMenuItem(title: "Open Sound Settings…") {
+                if let sound = URL(string: "x-apple.systempreferences:com.apple.Sound-Settings.extension?output") {
+                    NSWorkspace.shared.open(sound)
+                }
+            }
+            settings.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
+            menu.addItem(settings)
             guard !Task.isCancelled, store.state.snapshot?.identity == track else { return }
-            self.clickPanel.popUp(menu, at: point)
+            self.clickPanel.popUpOutputMenu(menu, at: point)
         }
     }
 
@@ -240,6 +280,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func observeDisplayContext() {
+        observe(NSWorkspace.accessibilityDisplayOptionsDidChangeNotification) { app in
+            app.updateStatusPlayback(app.store?.state.snapshot?.playback)
+        }
         observe(NSWorkspace.didActivateApplicationNotification) { app in
             if NSWorkspace.shared.frontmostApplication?.bundleIdentifier != Bundle.main.bundleIdentifier {
                 app.clickPanel.dismiss()
