@@ -3,9 +3,9 @@ import SwiftUI
 
 struct NotchPlacement: Equatable {
     static let panelSize = CGSize(width: 314, height: 128)
+    static let shoulderWidth: CGFloat = 10
     let trigger: CGRect
     let panel: CGRect
-    let notchWidth: CGFloat
     let topInset: CGFloat
 
     init?(screen: CGRect, visible: CGRect, topInset: CGFloat, left: CGRect?, right: CGRect?) {
@@ -16,11 +16,12 @@ struct NotchPlacement: Equatable {
         guard visible.maxY <= safeTop + 2 else { return nil }
         let center = (left.maxX + right.minX) / 2
         self.topInset = topInset
-        notchWidth = right.minX - left.maxX
+        let notchWidth = right.minX - left.maxX
+        let windowWidth = Self.panelSize.width + 2 * Self.shoulderWidth
         trigger = CGRect(x: left.maxX, y: safeTop, width: notchWidth, height: topInset)
         panel = PlayerPlacement.frame(
-            leadingX: center - Self.panelSize.width / 2, top: screen.maxY,
-            size: CGSize(width: Self.panelSize.width, height: Self.panelSize.height + topInset),
+            leadingX: center - windowWidth / 2, top: screen.maxY,
+            size: CGSize(width: windowWidth, height: Self.panelSize.height + topInset),
             visibleFrame: visible
         )
     }
@@ -150,19 +151,14 @@ final class NotchPlayerPanel {
 
     private func show(at placement: NotchPlacement) {
         guard let content = content?() else { return }
-        let surface = NotchSurface(notchWidth: placement.notchWidth)
         let window = Window(contentRect: placement.panel, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
-        let host = NSHostingView(rootView: content
-            .padding(.top, placement.topInset)
-            .environment(\.colorScheme, .dark)
-            .background(.black, in: surface)
-            .clipShape(surface))
+        let host = NSHostingView(rootView: NotchPresentation(content: content, placement: placement))
         host.sizingOptions = []
         window.contentView = host
         window.isOpaque = false
         window.backgroundColor = .clear
-        window.hasShadow = true
+        window.hasShadow = false
         window.level = .popUpMenu
         window.animationBehavior = .none
         window.collectionBehavior = [.moveToActiveSpace, .transient, .fullScreenNone, .canJoinAllApplications]
@@ -188,31 +184,55 @@ final class NotchPlayerPanel {
     }
 }
 
-private struct NotchSurface: Shape {
-    let notchWidth: CGFloat
+private struct NotchPresentation: View {
+    let content: PlayerView
+    let placement: NotchPlacement
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var revealed = false
 
+    var body: some View {
+        let contentLift = min(5, placement.topInset)
+        content
+            .padding(.top, placement.topInset - contentLift)
+            .padding(.bottom, contentLift)
+            .padding(.horizontal, NotchPlacement.shoulderWidth)
+            .environment(\.colorScheme, .dark)
+            .background(Color(.sRGB, white: 0, opacity: 1))
+            .mask(alignment: .top) {
+                NotchSurface()
+                    .frame(height: revealed || reduceMotion ? placement.panel.height : placement.topInset)
+            }
+            .task {
+                // Let the hosting view establish the collapsed shape before revealing it.
+                await Task.yield()
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+                    revealed = true
+                }
+            }
+    }
+}
+
+private struct NotchSurface: Shape {
     func path(in rect: CGRect) -> Path {
-        let seam = min(notchWidth / 2, rect.width / 2)
-        let left = rect.midX - seam
-        let right = rect.midX + seam
+        let shoulderWidth = NotchPlacement.shoulderWidth
+        let left = rect.minX + shoulderWidth
+        let right = rect.maxX - shoulderWidth
         let shoulder = rect.minY + 13
-        let radius: CGFloat = 19
+        let radius = min(25, rect.maxY - shoulder)
         var path = Path()
-        path.move(to: CGPoint(x: left, y: rect.minY))
-        path.addLine(to: CGPoint(x: right, y: rect.minY))
-        path.addCurve(to: CGPoint(x: rect.maxX, y: shoulder),
-                      control1: CGPoint(x: right + (rect.maxX - right) * 0.55, y: rect.minY),
-                      control2: CGPoint(x: rect.maxX, y: rect.minY + 2))
-        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - radius))
-        path.addQuadCurve(to: CGPoint(x: rect.maxX - radius, y: rect.maxY),
-                          control: CGPoint(x: rect.maxX, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.minX + radius, y: rect.maxY))
-        path.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.maxY - radius),
-                          control: CGPoint(x: rect.minX, y: rect.maxY))
-        path.addLine(to: CGPoint(x: rect.minX, y: shoulder))
-        path.addCurve(to: CGPoint(x: left, y: rect.minY),
-                      control1: CGPoint(x: rect.minX, y: rect.minY + 2),
-                      control2: CGPoint(x: left - (left - rect.minX) * 0.55, y: rect.minY))
+        path.move(to: CGPoint(x: rect.minX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+        path.addQuadCurve(to: CGPoint(x: right, y: shoulder),
+                          control: CGPoint(x: right, y: rect.minY + 1))
+        path.addLine(to: CGPoint(x: right, y: rect.maxY - radius))
+        path.addQuadCurve(to: CGPoint(x: right - radius, y: rect.maxY),
+                          control: CGPoint(x: right, y: rect.maxY))
+        path.addLine(to: CGPoint(x: left + radius, y: rect.maxY))
+        path.addQuadCurve(to: CGPoint(x: left, y: rect.maxY - radius),
+                          control: CGPoint(x: left, y: rect.maxY))
+        path.addLine(to: CGPoint(x: left, y: shoulder))
+        path.addQuadCurve(to: CGPoint(x: rect.minX, y: rect.minY),
+                          control: CGPoint(x: left, y: rect.minY + 1))
         path.closeSubpath()
         return path
     }
