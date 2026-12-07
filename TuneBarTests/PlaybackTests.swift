@@ -123,6 +123,46 @@ struct PlaybackTests {
         #expect(hover.size == NotchPlacement.panelSize)
     }
 
+    @Test @MainActor
+    func notchHoverWaitsForDwellAndAllowsMovingIntoThePanel() throws {
+        let previews = try fixtures()
+        let playing = try #require(previews.first { $0.id == "playing" })
+        let provider = MockMediaProvider(scenarios: previews, initial: playing.state)
+        let store = MediaStore(provider: provider, initial: playing.state)
+        defer { store.stopObserving() }
+        let screen = try #require(NSScreen.main).frame
+        let safeTop = screen.maxY - 38
+        let visible = CGRect(x: screen.minX, y: screen.minY, width: screen.width, height: screen.height - 38)
+        let left = CGRect(x: screen.minX, y: safeTop, width: screen.width / 2 - 104, height: 38)
+        let right = CGRect(x: screen.midX + 104, y: safeTop, width: left.width, height: 38)
+        let geometry = try #require(NotchPlacement(screen: screen, visible: visible, topInset: 38, left: left, right: right))
+        let player = NotchPlayerPanel()
+        defer { player.setTrackReady(false) }
+        var changes: [Bool] = []
+        player.onVisibilityChange = { changes.append($0) }
+        player.content = { PlayerView(store: store, openSettings: {}, quit: {}, isNotch: true) }
+        let entry = CGPoint(x: geometry.trigger.midX, y: geometry.trigger.maxY - 1)
+        let card = CGPoint(x: geometry.panel.midX, y: geometry.panel.midY)
+        let elsewhere = CGPoint(x: screen.midX, y: screen.midY)
+
+        player.movePointer(to: entry, over: geometry, at: sampleTime)
+        player.movePointer(to: entry, over: geometry, at: sampleTime + .milliseconds(190))
+        #expect(changes.isEmpty)
+        player.movePointer(to: entry, over: geometry, at: sampleTime + .milliseconds(210))
+        player.movePointer(to: card, over: geometry, at: sampleTime + .milliseconds(700))
+        #expect(changes == [true])
+        player.movePointer(to: elsewhere, over: nil, at: sampleTime + .milliseconds(800))
+        player.movePointer(to: elsewhere, over: nil, at: sampleTime + .milliseconds(1_100))
+        #expect(changes == [true])
+        player.movePointer(to: elsewhere, over: nil, at: sampleTime + .milliseconds(1_160))
+        #expect(changes == [true, false])
+
+        player.movePointer(to: entry, over: geometry, at: sampleTime + .milliseconds(1_200))
+        player.movePointer(to: entry, over: geometry, at: sampleTime + .milliseconds(1_410))
+        player.setClickPlayerOpen(true)
+        #expect(changes == [true, false, true, false])
+    }
+
     private func fixtures() throws -> [MockScenario] {
         let url = try #require(Bundle.main.url(forResource: "music-provider-states", withExtension: "json"))
         return try MockScenario.load(from: url, sampledAt: sampleTime)

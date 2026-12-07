@@ -98,7 +98,10 @@ final class NotchPlayerPanel {
 
     private func samplePointer() {
         let pointer = NSEvent.mouseLocation
-        let now = ContinuousClock.now
+        movePointer(to: pointer, over: Self.placement(at: pointer), at: .now)
+    }
+
+    func movePointer(to pointer: CGPoint, over target: @autoclosure () -> NotchPlacement?, at now: ContinuousClock.Instant) {
         if let shownAt {
             if shownAt.trigger.contains(pointer) || shownAt.panel.contains(pointer) {
                 leftAt = nil
@@ -110,12 +113,7 @@ final class NotchPlayerPanel {
             return
         }
 
-        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(pointer) }),
-              let placement = NotchPlacement(
-                screen: screen.frame, visible: screen.visibleFrame, topInset: screen.safeAreaInsets.top,
-                left: screen.auxiliaryTopLeftArea, right: screen.auxiliaryTopRightArea
-              ),
-              placement.trigger.contains(pointer) else {
+        guard let placement = target(), placement.trigger.contains(pointer) else {
             pending = nil
             blockedUntilExit = false
             return
@@ -126,6 +124,14 @@ final class NotchPlayerPanel {
         } else {
             pending = (placement, now)
         }
+    }
+
+    private static func placement(at pointer: CGPoint) -> NotchPlacement? {
+        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(pointer) }) else { return nil }
+        return NotchPlacement(
+            screen: screen.frame, visible: screen.visibleFrame, topInset: screen.safeAreaInsets.top,
+            left: screen.auxiliaryTopLeftArea, right: screen.auxiliaryTopRightArea
+        )
     }
 
     private func show(at placement: NotchPlacement) {
@@ -141,7 +147,7 @@ final class NotchPlayerPanel {
         window.hasShadow = true
         window.level = .floating
         window.animationBehavior = .none
-        window.collectionBehavior = [.moveToActiveSpace, .transient, .fullScreenNone]
+        window.collectionBehavior = [.moveToActiveSpace, .transient, .fullScreenNone, .canJoinAllApplications]
         window.isReleasedWhenClosed = false
         window.becomesKeyOnlyIfNeeded = true
         window.onEscape = { [weak self] in self?.resetContext() }

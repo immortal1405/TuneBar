@@ -1,8 +1,36 @@
-import Foundation
+import AppKit
+import SwiftUI
 import Testing
 @testable import TuneBar
 
 struct PlayerPlacementTests {
+    @Test @MainActor
+    func outsideClickDismissesThePanelAndLeavesTheStatusButtonToItsToggle() throws {
+        let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        defer { NSStatusBar.system.removeStatusItem(status) }
+        let button = try #require(status.button)
+        let window = try #require(button.window)
+        let screen = try #require(window.screen)
+        let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
+        let panel = ClickPlayerPanel()
+        defer { panel.dismiss() }
+
+        panel.show(under: button, content: Text("TuneBar"))
+        try #require(panel.isVisible)
+        panel.dismissForExternalClick(at: CGPoint(x: anchor.midX, y: anchor.midY))
+        #expect(panel.isVisible)
+        panel.dismissForExternalClick(at: CGPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY))
+        #expect(!panel.isVisible)
+    }
+
+    @Test
+    func pointerActivationRecoversWhenTheStatusButtonFrameIsDisplaced() {
+        let button = CGRect(x: 1160, y: 1074, width: 24, height: 38)
+        #expect(PlayerPlacement.anchorX(for: button, activationPoint: nil) == 1172)
+        #expect(PlayerPlacement.anchorX(for: button, activationPoint: CGPoint(x: 1164, y: 1092)) == 1172)
+        #expect(PlayerPlacement.anchorX(for: button, activationPoint: CGPoint(x: 1284, y: 1092)) == 1284)
+    }
+
     @Test
     func clickPanelUsesTheAnchorDisplayAndClampsToItsEdge() {
         let size = CGSize(width: 330, height: 174)

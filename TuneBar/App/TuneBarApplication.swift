@@ -110,7 +110,13 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         guard let button = statusItem?.button, let store else { return }
-        clickPanel.show(under: button, content: playerView(store: store))
+        let activationPoint: CGPoint?
+        if let event = NSApp.currentEvent, [.leftMouseDown, .leftMouseUp].contains(event.type) {
+            activationPoint = NSEvent.mouseLocation
+        } else {
+            activationPoint = nil
+        }
+        clickPanel.show(under: button, activationPoint: activationPoint, content: playerView(store: store))
     }
 
     private func playerView(store: MediaStore, isNotch: Bool = false) -> PlayerView {
@@ -155,6 +161,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func observeDisplayContext() {
+        observe(NSWorkspace.didActivateApplicationNotification) { app in
+            if NSWorkspace.shared.frontmostApplication?.bundleIdentifier != Bundle.main.bundleIdentifier {
+                app.clickPanel.dismiss()
+            }
+        }
         observe(NSWorkspace.activeSpaceDidChangeNotification) { $0.dismissPlayersForContextChange() }
         observe(NSWorkspace.screensDidSleepNotification) { app in
             app.notchPanel.setDisplaysAwake(false)
