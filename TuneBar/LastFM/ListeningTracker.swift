@@ -35,6 +35,7 @@ struct ListeningTracker {
 
     private var occurrence: Occurrence?
     private var previous: MediaSnapshot?
+    private var lastSampleAt: ContinuousClock.Instant?
     private(set) var playingID: UUID?
 
     mutating func interrupt() {
@@ -51,6 +52,12 @@ struct ListeningTracker {
         -> (nowPlaying: Scrobble?, eligible: Scrobble?) {
         guard snapshot.sampledAt <= now, snapshot.sampledAt.duration(to: now) <= .seconds(6) else {
             interrupt()
+            return (nil, nil)
+        }
+        if let lastSampleAt, snapshot.sampledAt < lastSampleAt { return (nil, nil) }
+        lastSampleAt = snapshot.sampledAt
+        if snapshot.playback == .stopped {
+            finish()
             return (nil, nil)
         }
         if occurrence?.identity != snapshot.identity { finish() }

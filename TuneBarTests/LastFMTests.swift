@@ -116,6 +116,27 @@ struct LastFMTests {
     }
 
     @Test
+    func replayingTheSameTrackAfterAStopCreatesAnotherScrobble() throws {
+        let clock = TestLastFMClock()
+        var tracker = ListeningTracker()
+        func feed(_ seconds: Int, _ position: Double, _ state: PlaybackState = .playing)
+            -> (nowPlaying: Scrobble?, eligible: Scrobble?) {
+            clock.set(seconds)
+            return tracker.receive(snapshot(at: clock.monotonic, position: position, duration: 60, state: state),
+                                   now: clock.monotonic, wall: clock.wall)
+        }
+        let first = try #require(feed(0, 0).nowPlaying)
+        for second in stride(from: 5, through: 25, by: 5) { _ = feed(second, Double(second)) }
+        #expect(feed(30, 30).eligible == first)
+        tracker.markQueued(first.id)
+        #expect(feed(31, 0, .stopped).nowPlaying == nil)
+        let replay = try #require(feed(32, 0).nowPlaying)
+        #expect(replay.id != first.id && replay.timestamp != first.timestamp)
+        for second in stride(from: 5, through: 25, by: 5) { _ = feed(32 + second, Double(second)) }
+        #expect(feed(62, 30).eligible == replay)
+    }
+
+    @Test
     func desktopConnectIsExplicitAndPendingAuthorizationExpires() async throws {
         let fixture = try ServiceFixture(replies: [
             .response(#"{"token":"first-token"}"#), .response(#"{"error":14}"#),
@@ -203,9 +224,41 @@ struct LastFMTests {
     }
 
     @Test
+    func competingCopyCannotSendOrModifySharedLastFMState() async throws {
+        let fixture = try ServiceFixture(replies: [], connected: true)
+        defer { fixture.cleanUp() }
+        var disk = ScrobbleOutbox(file: fixture.file)
+        let play = try samplePlay()
+        try disk.enqueue(play, account: "exampleuser")
+        try disk.update(ScrobbleOutbox.Entry(play: play, account: "exampleuser", uncertain: true))
+        await fixture.service.load()
+        await fixture.service.setEnabled(true)
+
+        let other = fixture.makeService()
+        await other.restoreIfEnabled()
+        var statuses = other.updates.makeAsyncIterator()
+        let blocked = await statuses.next()
+        #expect(blocked?.notice?.contains("another running copy") == true)
+        #expect(blocked?.lockedByOtherInstance == true)
+        #expect(blocked?.enabled == false)
+
+        await fixture.service.setEnabled(false, keepPending: true)
+        fixture.clock.set(5)
+        await other.receive(.snapshot(.ready(snapshot(at: fixture.clock.monotonic, position: 5, duration: 60))))
+        await other.clearPending()
+        await other.setNowPlaying(false)
+        await other.removeKeys()
+        try disk.load()
+        #expect(disk.entries.map(\.play) == [play])
+        #expect(fixture.credentials.withLock { $0?.session } != nil)
+        #expect(UserDefaults(suiteName: fixture.suite)?.object(forKey: "lastFMSendNowPlaying") == nil)
+        #expect(await fixture.http.requests.isEmpty)
+    }
+
+    @Test
     func retryAfterPersistsAndUncertainDeliveryRequiresAnExplicitRetry() async throws {
         let fixture = try ServiceFixture(replies: [
-            .response("", 429, ["Retry-After": "180"]), .failure(.timedOut), .response(Self.accepted)
+            .response("", 408, ["Retry-After": "180"]), .failure(.timedOut), .response(Self.accepted)
         ], connected: true)
         defer { fixture.cleanUp() }
         var disk = ScrobbleOutbox(file: fixture.file)
@@ -215,6 +268,7 @@ struct LastFMTests {
         await fixture.waitForStatus { $0.notice?.contains("temporarily unavailable") == true }
         try disk.load()
         let pending = try #require(disk.entries.first)
+        #expect(pending.play.timestamp == 1_700_000_000 && !pending.uncertain)
         // Retry-After uses the HTTP client's real clock while the worker's wall clock is injectable.
         #expect(pending.attempts == 1 && pending.eligibleAt.timeIntervalSinceNow > 170)
         await fixture.service.retryPending()
@@ -303,6 +357,14 @@ struct LastFMTests {
             for await status in service.updates {
                 if predicate(status) { return }
             }
+        }
+
+        func makeService() -> LastFMService {
+            LastFMService(client: LastFMClient(transport: http.send),
+                          keychain: LastFMKeychain(load: { credentials.withLock { $0 } },
+                                                  save: { saved in credentials.withLock { $0 = saved } }),
+                          file: file, defaultsSuite: suite, monotonic: { clock.monotonic },
+                          wall: { clock.wall }, jitter: { 1 })
         }
 
         func cleanUp() {

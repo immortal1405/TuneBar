@@ -10,6 +10,7 @@ struct LastFMStatus: Equatable, Sendable {
     var lastSubmission: Date?
     var waitingForApproval = false
     var authenticating = false
+    var lockedByOtherInstance = false
     var notice: String?
 }
 
@@ -38,11 +39,11 @@ actor LastFMService {
     private let update: AsyncStream<LastFMStatus>.Continuation
 
     private var outbox: ScrobbleOutbox
+    private var outboxLease: ScrobbleOutbox.Lease?
     private var tracker = ListeningTracker()
     private var credentials: LastFMCredentials?
     private var authorization: Authorization?
     private var status = LastFMStatus()
-    private var loaded = false
     private var trackingSince: ContinuousClock.Instant?
     private var nowPlaying: Scrobble?
     private var lastPlayingSample: ContinuousClock.Instant?
@@ -77,9 +78,17 @@ actor LastFMService {
     }
 
     func load() {
-        guard !loaded else { return }
+        guard outboxLease == nil else { return }
+        status.lockedByOtherInstance = false
+        let lease: ScrobbleOutbox.Lease
         do {
+            lease = try ScrobbleOutbox.Lease(outboxFile: outbox.file)
             try outbox.load()
+        } catch ScrobbleOutbox.Lease.LockError.busy {
+            status.lockedByOtherInstance = true
+            status.notice = "Last.fm is managed by another running copy of TuneBar. Close that copy and reopen Settings."
+            publish()
+            return
         } catch {
             status.notice = "Couldn’t read the Last.fm queue in Application Support. Sharing is paused."
             publish()
@@ -87,7 +96,7 @@ actor LastFMService {
         }
         do {
             credentials = try keychain.load()
-            loaded = true
+            outboxLease = lease
             status.notice = nil
             rateLimitUntil = defaults.object(forKey: Self.retryUntilKey) as? Date
             status.nowPlaying = defaults.object(forKey: Self.nowPlayingKey) == nil || defaults.bool(forKey: Self.nowPlayingKey)
@@ -105,7 +114,7 @@ actor LastFMService {
 
     func saveKeys(_ keys: LastFMKeys) -> Bool {
         load()
-        guard loaded, credentials?.session == nil else { return false }
+        guard outboxLease != nil, credentials?.session == nil else { return false }
         let hex = CharacterSet(charactersIn: "0123456789abcdefABCDEF")
         guard [keys.key, keys.secret].allSatisfy({ $0.utf8.count == 32 && $0.unicodeScalars.allSatisfy(hex.contains) }) else {
             status.notice = "Enter a 32-character hexadecimal API key and shared secret."
@@ -235,6 +244,7 @@ actor LastFMService {
     }
 
     func setNowPlaying(_ enabled: Bool) {
+        guard outboxLease != nil else { return }
         status.nowPlaying = enabled
         defaults.set(enabled, forKey: Self.nowPlayingKey)
         if !enabled {
@@ -262,7 +272,7 @@ actor LastFMService {
     }
 
     func removeKeys() {
-        guard credentials?.session == nil else { return }
+        guard outboxLease != nil, credentials?.session == nil else { return }
         cancelAuthorization()
         do {
             try keychain.save(nil)

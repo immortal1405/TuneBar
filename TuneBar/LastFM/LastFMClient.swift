@@ -193,7 +193,7 @@ struct LastFMClient: Sendable {
         try Task.checkCancellation()
         struct Failure: Decodable { let error: Int }
         let retryDate = Self.retryDate(response.value(forHTTPHeaderField: "Retry-After"))
-        if response.statusCode == 429 || (500...599).contains(response.statusCode) {
+        if response.statusCode == 408 || response.statusCode == 429 || (500...599).contains(response.statusCode) {
             throw LastFMError.retry(retryDate)
         }
         if let failure = try? JSONDecoder().decode(Failure.self, from: data) {

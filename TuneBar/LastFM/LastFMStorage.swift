@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Security
 
@@ -67,6 +68,36 @@ struct ScrobbleOutbox {
 
     static var defaultFile: URL {
         URL.applicationSupportDirectory.appending(path: "TuneBar/LastFM/outbox.json")
+    }
+
+    final class Lease {
+        enum LockError: Error { case busy }
+
+        private let descriptor: Int32
+
+        init(outboxFile: URL) throws {
+            let directory = outboxFile.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o700])
+            // The outbox is replaced atomically. Lock its stable sibling instead of the JSON file.
+            let lockFile = outboxFile.appendingPathExtension("lock")
+            let descriptor = try lockFile.withUnsafeFileSystemRepresentation { path in
+                guard let path else { throw POSIXError(.EINVAL) }
+                return open(path, O_CREAT | O_CLOEXEC | O_RDWR | O_NOFOLLOW, 0o600)
+            }
+            guard descriptor >= 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            guard flock(descriptor, LOCK_EX | LOCK_NB) == 0 else {
+                let code = POSIXErrorCode(rawValue: errno) ?? .EIO
+                close(descriptor)
+                if code == .EWOULDBLOCK { throw LockError.busy }
+                throw POSIXError(code)
+            }
+            self.descriptor = descriptor
+        }
+
+        deinit { close(descriptor) }
     }
 
     mutating func load() throws {

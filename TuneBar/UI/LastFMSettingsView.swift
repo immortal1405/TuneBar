@@ -26,6 +26,8 @@ struct LastFMSettingsView: View {
                     LabeledContent("Connected as", value: account)
                     Link("Open Last.fm profile", destination: URL(string: "https://www.last.fm/user/")!.appending(component: account))
                     Button("Disconnect…") { confirmation = .disconnect }
+                } else if status.lockedByOtherInstance {
+                    Text(status.notice ?? "Last.fm is managed by another running copy of TuneBar.")
                 } else {
                     authorization
                 }
@@ -62,7 +64,7 @@ struct LastFMSettingsView: View {
                     }
                 }
             }
-            if let notice = status.notice {
+            if let notice = status.notice, !status.lockedByOtherInstance {
                 Section { Text(notice) }
             }
             Section("Privacy") {
