@@ -82,6 +82,10 @@ struct MediaSnapshot: Equatable, Sendable {
     }
 
     func resampled(position: Double?, at time: ContinuousClock.Instant, playback: PlaybackState) -> Self {
+        resampled(position: position, at: time, playback: playback, options: options)
+    }
+
+    func resampled(position: Double?, at time: ContinuousClock.Instant, playback: PlaybackState, options: MusicOptions) -> Self {
         Self(
             identity: identity,
             title: title,
@@ -112,6 +116,10 @@ enum ProviderState: Equatable, Sendable {
     }
 }
 
+enum MediaControl: Hashable, Sendable {
+    case playback, navigation, seek, shuffle, repeatMode, favorite, output
+}
+
 enum MediaCommand: Sendable {
     case play, pause, previous, next
     case seek(seconds: Double)
@@ -119,6 +127,18 @@ enum MediaCommand: Sendable {
     case setRepeat(MusicRepeat)
     case setFavorite(Bool)
     case selectOutput(MusicOutput)
+
+    var control: MediaControl {
+        switch self {
+        case .play, .pause: .playback
+        case .previous, .next: .navigation
+        case .seek: .seek
+        case .setShuffle: .shuffle
+        case .setRepeat: .repeatMode
+        case .setFavorite: .favorite
+        case .selectOutput: .output
+        }
+    }
 
     var followsTrackChanges: Bool {
         switch self {
@@ -131,7 +151,15 @@ enum MediaCommand: Sendable {
 protocol MediaProvider: Sendable {
     func updates() async -> AsyncStream<ProviderState>
     func send(_ command: MediaCommand, expectedTrack: TrackIdentity) async throws
+    func dispatch(_ command: MediaCommand, expectedTrack: TrackIdentity, followsTrackChanges: Bool) async throws -> Task<Void, Error>?
     func currentSnapshot() async -> MediaSnapshot?
+}
+
+extension MediaProvider {
+    func dispatch(_ command: MediaCommand, expectedTrack: TrackIdentity, followsTrackChanges: Bool) async throws -> Task<Void, Error>? {
+        try await send(command, expectedTrack: expectedTrack)
+        return nil
+    }
 }
 
 struct TimelineAnchor: Sendable {

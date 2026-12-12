@@ -135,6 +135,52 @@ struct MusicProviderTests {
     }
 
     @Test @MainActor
+    func pauseIsSentWhileThePlayReadbackIsStillWaiting() async throws {
+        let events = ControlledMusicEvents(initialPlayback: .paused)
+        let provider = MusicMediaProvider(events: events)
+        defer { provider.stopMonitoring() }
+        var updates = provider.updates().makeAsyncIterator()
+        provider.setProcess(MusicProcess(pid: 110, launchedAt: nil))
+        let active = try #require(await nextTrack(from: &updates))
+        let store = MediaStore(provider: provider, initial: .ready(active))
+        defer { store.stopObserving() }
+
+        var held = events.heldConfirmations.makeAsyncIterator()
+        await events.holdNextConfirmation()
+        let play = Task { await store.send(.play) }
+        #expect(await held.next() == .playback)
+        await store.send(.pause)
+        #expect(await provider.currentSnapshot()?.playback == .paused)
+        await events.releaseConfirmation()
+        await play.value
+        #expect(await provider.currentSnapshot()?.playback == .paused)
+        #expect(store.actionFeedback == nil)
+    }
+
+    @Test @MainActor
+    func openingPanelDuringAWriteRequestsAnImmediateFullRefresh() async throws {
+        let events = ControlledMusicEvents()
+        let provider = MusicMediaProvider(events: events)
+        defer { provider.stopMonitoring() }
+        var updates = provider.updates().makeAsyncIterator()
+        var reads = events.fullReads.makeAsyncIterator()
+        var writes = events.heldWrites.makeAsyncIterator()
+        provider.setProcess(MusicProcess(pid: 111, launchedAt: nil))
+        let active = try #require(await nextTrack(from: &updates))
+        _ = await reads.next()
+
+        await events.holdNextWrite()
+        let pause = Task { try await provider.send(.pause, expectedTrack: active.identity) }
+        _ = await writes.next()
+        provider.setExpanded(true)
+        let releasedAt = ContinuousClock.now
+        await events.releaseWrite()
+        let readAt = try #require(await reads.next())
+        #expect(releasedAt.duration(to: readAt) < .milliseconds(200))
+        try await pause.value
+    }
+
+    @Test @MainActor
     func ignoredPlaybackAndOutputCommandsReportFailure() async throws {
         let events = ControlledMusicEvents(appliesPlayback: false)
         let provider = MusicMediaProvider(events: events)
@@ -274,7 +320,17 @@ private actor ControlledMusicEvents: MusicEvents {
     private var pendingRead: CheckedContinuation<Void, Never>?
     private let startedContinuation: AsyncStream<MusicSession>.Continuation
     let started: AsyncStream<MusicSession>
-    private var playback: PlaybackState = .playing
+    let heldConfirmations: AsyncStream<MusicSnapshotDetail>
+    let heldWrites: AsyncStream<Void>
+    let fullReads: AsyncStream<ContinuousClock.Instant>
+    private let confirmationStarted: AsyncStream<MusicSnapshotDetail>.Continuation
+    private let writeStarted: AsyncStream<Void>.Continuation
+    private let fullReadStarted: AsyncStream<ContinuousClock.Instant>.Continuation
+    private var waitsForConfirmation = false
+    private var waitsForWrite = false
+    private var pendingConfirmation: CheckedContinuation<Void, Never>?
+    private var pendingWrite: CheckedContinuation<Void, Never>?
+    private var playback: PlaybackState
     private let seekReadDelay: Int?
     private let duration: Double?
     private var seekReadbacks = 0
@@ -290,7 +346,7 @@ private actor ControlledMusicEvents: MusicEvents {
     init(readError: MusicEventError? = nil, authorizationError: MusicEventError? = nil,
          holdFirstRead: Bool = false, delayedArtwork: Data? = nil, missingArtworkReads: Int = 1,
          appliesPlayback: Bool = true, seekReadDelay: Int? = nil,
-         duration: Double? = 180) {
+         duration: Double? = 180, initialPlayback: PlaybackState = .playing) {
         self.readError = readError
         self.authorizationError = authorizationError
         self.holdFirstRead = holdFirstRead
@@ -299,7 +355,11 @@ private actor ControlledMusicEvents: MusicEvents {
         self.appliesPlayback = appliesPlayback
         self.seekReadDelay = seekReadDelay
         self.duration = duration
+        playback = initialPlayback
         (started, startedContinuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
+        (heldConfirmations, confirmationStarted) = AsyncStream.makeStream()
+        (heldWrites, writeStarted) = AsyncStream.makeStream()
+        (fullReads, fullReadStarted) = AsyncStream.makeStream()
     }
 
     func requestConsent(for session: MusicSession) throws {
@@ -342,7 +402,29 @@ private actor ControlledMusicEvents: MusicEvents {
         return snapshot
     }
 
-    func send(_ command: MediaCommand, track: TrackIdentity, session: MusicSession) {
+    func sample(_ session: MusicSession, reusing previous: MediaSnapshot?, detail: MusicSnapshotDetail,
+                afterCommand: Bool) async throws -> MediaSnapshot? {
+        if !afterCommand, previous == nil { fullReadStarted.yield(.now) }
+        let sample = try await read(session)
+        if afterCommand, waitsForConfirmation {
+            waitsForConfirmation = false
+            await withCheckedContinuation {
+                pendingConfirmation = $0
+                confirmationStarted.yield(detail)
+            }
+        }
+        return sample
+    }
+
+    func send(_ command: MediaCommand, track: TrackIdentity, session: MusicSession) async {
+        if waitsForWrite {
+            waitsForWrite = false
+            await withCheckedContinuation {
+                pendingWrite = $0
+                writeStarted.yield(())
+            }
+        }
+        if appliesPlayback, case .play = command { playback = .playing }
         if appliesPlayback, case .pause = command { playback = .paused }
         if case .selectOutput(let output) = command, appliesOutput {
             selectedOutput = MusicOutput(id: output.id, name: output.name, selected: true)
@@ -364,6 +446,18 @@ private actor ControlledMusicEvents: MusicEvents {
 
     func setReadError(_ error: MusicEventError?) { readError = error }
     func holdNextSnapshot() { holdsNextSnapshot = true }
+    func holdNextConfirmation() { waitsForConfirmation = true }
+    func holdNextWrite() { waitsForWrite = true }
+
+    func releaseConfirmation() {
+        pendingConfirmation?.resume()
+        pendingConfirmation = nil
+    }
+
+    func releaseWrite() {
+        pendingWrite?.resume()
+        pendingWrite = nil
+    }
 
     func finishFirstRead() {
         pendingRead?.resume()

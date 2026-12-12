@@ -3,6 +3,22 @@ import OSLog
 
 @MainActor
 final class MusicMediaProvider: MediaProvider {
+    private enum Confirmation: Hashable {
+        case playback, navigation, seek, output, option(MusicSnapshotDetail)
+
+        init(_ command: MediaCommand) {
+            switch command {
+            case .play, .pause: self = .playback
+            case .next, .previous: self = .navigation
+            case .seek: self = .seek
+            case .selectOutput: self = .output
+            case .setShuffle: self = .option(.shuffle)
+            case .setRepeat: self = .option(.loop)
+            case .setFavorite: self = .option(.favorite)
+            }
+        }
+    }
+
     private let logger = Logger(subsystem: "local.tunebar.app", category: "Music")
     private let events: any MusicEvents
     private let stream: AsyncStream<ProviderState>
@@ -19,6 +35,9 @@ final class MusicMediaProvider: MediaProvider {
     private var commandInFlight = false
     private var commandRevision: UInt64 = 0
     private var refreshPending = false
+    private var confirmations: [Confirmation: (revision: UInt64, task: Task<Void, Error>)] = [:]
+    private var lastMetadataRead: ContinuousClock.Instant?
+    private var lastOptionsRead: ContinuousClock.Instant?
     private var isExpanded = false
     private var failures = 0
     private var emptyReads = 0
@@ -73,7 +92,7 @@ final class MusicMediaProvider: MediaProvider {
         musicHint = DistributedNotificationCenter.default().addObserver(
             forName: Notification.Name("com.apple.Music.playerInfo"), object: nil, queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.scheduleRefresh(after: .zero) }
+            Task { @MainActor in self?.refreshMusicDetails() }
         }
         setProcess(MusicProcess.running)
     }
@@ -92,6 +111,10 @@ final class MusicMediaProvider: MediaProvider {
     func setProcess(_ process: MusicProcess?) {
         guard session?.process != process else { return }
         cancelTimer()
+        for confirmation in confirmations.values { confirmation.task.cancel() }
+        confirmations.removeAll()
+        lastMetadataRead = nil
+        lastOptionsRead = nil
         generation += 1
         session = process.map { MusicSession(process: $0, generation: generation) }
         failures = 0
@@ -105,8 +128,13 @@ final class MusicMediaProvider: MediaProvider {
         isExpanded = expanded
         if expanded {
             if !observers.isEmpty { setProcess(MusicProcess.running) }
-            scheduleRefresh(after: .zero)
+            refreshMusicDetails()
         }
+    }
+
+    private func refreshMusicDetails() {
+        lastMetadataRead = nil
+        scheduleRefresh(after: .zero)
     }
 
     func outputs() async throws -> [MusicOutput] {
@@ -142,168 +170,195 @@ final class MusicMediaProvider: MediaProvider {
     }
 
     func send(_ command: MediaCommand, expectedTrack: TrackIdentity) async throws {
-        guard let session, let snapshot = state.snapshot, snapshot.identity == expectedTrack, !commandInFlight else {
+        let confirmation = try await dispatch(command, expectedTrack: expectedTrack, followsTrackChanges: false)
+        try await withTaskCancellationHandler {
+            try await confirmation?.value
+        } onCancel: {
+            confirmation?.cancel()
+        }
+    }
+
+    func dispatch(_ command: MediaCommand, expectedTrack: TrackIdentity,
+                  followsTrackChanges: Bool) async throws -> Task<Void, Error>? {
+        guard let session, let snapshot = state.snapshot, !commandInFlight,
+              snapshot.identity == expectedTrack || (followsTrackChanges && command.followsTrackChanges
+                  && session.generation == expectedTrack.sessionGeneration) else {
             throw MusicEventError.trackChanged
         }
         if case .seek(let seconds) = command, !snapshot.canSeek || !seconds.isFinite {
             throw MusicEventError.unsupported
         }
+        try Task.checkCancellation()
         cancelTimer()
         commandInFlight = true
         commandRevision &+= 1
-        var refreshed = false
+        let revision = commandRevision
+        let kind = Confirmation(command)
+        var written = false
         defer {
             commandInFlight = false
-            scheduleRefresh(after: refreshed ? refreshInterval : .zero)
+            scheduleRefresh(after: refreshPending || !written ? .zero : refreshInterval)
         }
-        guard !Task.isCancelled else {
-            throw MusicEventError.trackChanged
-        }
-        let seekDuration = snapshot.durationSeconds
         do {
-            try await events.send(command, track: expectedTrack, session: session)
-            if case .seek(let seconds) = command, let seekDuration {
-                try await confirmSeek(to: min(seekDuration, max(0, seconds)), track: expectedTrack, session: session)
-                refreshed = true
-                return
-            }
-            if let (setting, matches) = confirmation(for: command) {
-                for delay in [Duration.zero, .milliseconds(65), .milliseconds(110)] {
-                    if delay != .zero { try await Task.sleep(for: delay) }
-                    let snapshot = try await events.readAfterCommand(session)
-                    guard self.session == session else { throw MusicEventError.trackChanged }
-                    guard let snapshot else { continue }
-                    guard snapshot.identity == expectedTrack else { throw MusicEventError.trackChanged }
-                    if matches(snapshot.options) {
-                        publish(.ready(snapshot))
-                        refreshed = true
-                        return
-                    }
-                }
-                throw MusicEventError.settingUnconfirmed(setting)
-            }
-            switch command {
-            case .play, .pause, .next, .previous:
-                refreshed = try await confirmTransport(command, from: snapshot, session: session)
-            case .selectOutput(let output):
-                try await confirmOutput(output, session: session)
-            default:
-                break
+            if followsTrackChanges && command.followsTrackChanges {
+                try await events.sendTransport(command, previousTrack: snapshot.identity, session: session)
+            } else {
+                try await events.send(command, track: expectedTrack, session: session)
             }
             guard self.session == session else { throw MusicEventError.trackChanged }
+            written = true
         } catch {
             guard self.session == session else { throw MusicEventError.trackChanged }
-            if let error = error as? MusicEventError {
-                switch error {
-                case .processGone, .consentNeeded, .permissionDenied: accept(error)
-                default: break
-                }
-            }
+            acceptCommandError(error)
             throw error
         }
+        confirmations[kind]?.task.cancel()
+        if kind == .navigation {
+            confirmations[.seek]?.task.cancel()
+            confirmations[.option(.favorite)]?.task.cancel()
+        }
+        let acceptedAt = ContinuousClock.now
+        let task = Task { [weak self] in
+            guard let self else { throw CancellationError() }
+            defer {
+                if self.confirmations[kind]?.revision == revision { self.confirmations[kind] = nil }
+            }
+            do {
+                try await self.confirm(command, kind: kind, from: snapshot, at: acceptedAt,
+                                       session: session, revision: revision)
+            } catch {
+                if self.session == session, self.commandRevision == revision, !Task.isCancelled {
+                    self.acceptCommandError(error)
+                }
+                throw error
+            }
+        }
+        confirmations[kind] = (revision, task)
+        return task
     }
 
-    private func confirmTransport(_ command: MediaCommand, from previous: MediaSnapshot,
-                                  session: MusicSession) async throws -> Bool {
-        let changesTrack: Bool
-        let delays: [Duration]
-        switch command {
-        case .next, .previous:
-            changesTrack = true
-            delays = [.zero, .milliseconds(65), .milliseconds(125), .milliseconds(300)]
-        case .play:
-            changesTrack = false
-            delays = [.zero, .milliseconds(65), .milliseconds(150), .milliseconds(300), .milliseconds(650), .milliseconds(800)]
-        default:
-            changesTrack = false
-            delays = [.zero, .milliseconds(65), .milliseconds(150), .milliseconds(300)]
+    private func confirm(_ command: MediaCommand, kind: Confirmation, from previous: MediaSnapshot,
+                         at acceptedAt: ContinuousClock.Instant, session: MusicSession, revision: UInt64) async throws {
+        let checkpoints: [Int]
+        let detail: MusicSnapshotDetail
+        switch kind {
+        case .navigation: (checkpoints, detail) = ([0, 35, 95, 200, 370], .playback)
+        case .playback:
+            if case .play = command {
+                checkpoints = [0, 50, 140, 320, 650, 1_200, 2_000]
+            } else {
+                checkpoints = [0, 35, 100, 200, 360]
+            }
+            detail = .playback
+        case .seek: (checkpoints, detail) = ([0, 45, 120, 260, 500, 750], .playback)
+        case .option(let option): (checkpoints, detail) = ([0, 45, 140, 260], option)
+        case .output: (checkpoints, detail) = ([0, 55, 135, 300, 650, 1_200], .playback)
         }
+
         var latest: MediaSnapshot?
-        for delay in delays {
-            if delay != .zero { try await Task.sleep(for: delay) }
+        for checkpoint in checkpoints {
+            if checkpoint > 0 {
+                try await ContinuousClock().sleep(until: acceptedAt + .milliseconds(checkpoint))
+            }
+            try Task.checkCancellation()
             guard self.session == session else { throw MusicEventError.trackChanged }
+            if case .selectOutput(let output) = command {
+                let selected = try await events.isOutputSelected(output, session: session)
+                try Task.checkCancellation()
+                guard self.session == session else { throw MusicEventError.trackChanged }
+                if selected { return }
+                continue
+            }
+
             let sample: MediaSnapshot?
             do {
-                sample = try await events.readAfterCommand(session)
+                sample = try await events.sample(session, reusing: state.snapshot ?? previous, detail: detail, afterCommand: true)
             } catch MusicEventError.trackChanged {
                 continue
             }
+            try Task.checkCancellation()
             guard self.session == session else { throw MusicEventError.trackChanged }
             guard let sample else { continue }
             latest = sample
-            let confirmed: Bool
-            switch command {
-            case .play: confirmed = sample.playback == .playing
-            case .pause: confirmed = sample.playback == .paused || sample.playback == .stopped
-            default:
-                let restarted = if let old = previous.positionSeconds, let new = sample.positionSeconds {
-                    new < 2 && old - new > 0.75
-                } else { false }
-                confirmed = sample.identity != previous.identity || restarted
-                    || (sample.playback == .stopped && previous.playback != .stopped)
-            }
-            if confirmed {
-                publish(.ready(sample))
-                return true
-            }
-        }
-        if let latest { publish(.ready(latest)) }
-        // A skip at the end of a queue can leave the current track unchanged.
-        if changesTrack { return false }
-        throw MusicEventError.playbackUnconfirmed
-    }
-
-    private func confirmOutput(_ output: MusicOutput, session: MusicSession) async throws {
-        for delay in [Duration.zero, .milliseconds(65), .milliseconds(180), .milliseconds(400), .milliseconds(650)] {
-            if delay != .zero { try await Task.sleep(for: delay) }
-            guard self.session == session else { throw MusicEventError.trackChanged }
-            let choices = try await events.outputs(session)
-            guard self.session == session else { throw MusicEventError.trackChanged }
-            if choices.contains(where: { $0.id == output.id && $0.name == output.name && $0.selected }) { return }
-        }
-        throw MusicEventError.outputUnconfirmed
-    }
-
-    private func confirmSeek(to target: Double, track: TrackIdentity, session: MusicSession) async throws {
-        let acceptedAt = ContinuousClock.now
-        var latest: MediaSnapshot?
-        for delay in [Duration.zero, .milliseconds(100), .milliseconds(270), .milliseconds(500)] {
-            if delay != .zero { try await Task.sleep(for: delay) }
-            guard self.session == session else { throw MusicEventError.trackChanged }
-            let snapshot = try await events.readAfterCommand(session)
-            guard self.session == session else { throw MusicEventError.trackChanged }
-            guard let snapshot else { continue }
-            guard snapshot.identity == track else {
-                publish(.ready(snapshot))
+            if !command.followsTrackChanges && sample.identity != previous.identity {
+                publishReadback(sample, detail: detail, revision: revision)
                 throw MusicEventError.trackChanged
             }
-            latest = snapshot
-            guard let position = snapshot.positionSeconds else { continue }
-            let age = acceptedAt.duration(to: snapshot.sampledAt).components
-            let elapsed = snapshot.playback == .playing ? max(0, Double(age.seconds) + Double(age.attoseconds) / 1e18) : 0
-            let projected = min(snapshot.durationSeconds ?? .infinity, target + elapsed)
-            if abs(position - projected) <= 1.25 {
-                publish(.ready(snapshot))
+            if confirms(command, sample: sample, previous: previous, acceptedAt: acceptedAt) {
+                publishReadback(sample, detail: detail, revision: revision)
                 return
             }
         }
-        if let latest { publish(.ready(latest)) }
-        throw MusicEventError.seekUnconfirmed
+        if let latest { publishReadback(latest, detail: detail, revision: revision) }
+        switch kind {
+        case .navigation: return // At the end of a queue, a skip can leave the track unchanged.
+        case .playback: throw MusicEventError.playbackUnconfirmed
+        case .seek: throw MusicEventError.seekUnconfirmed
+        case .output: throw MusicEventError.outputUnconfirmed
+        case .option(.shuffle): throw MusicEventError.settingUnconfirmed("Shuffle")
+        case .option(.loop): throw MusicEventError.settingUnconfirmed("Loop")
+        case .option(.favorite): throw MusicEventError.settingUnconfirmed("Favorite")
+        case .option: throw MusicEventError.unsupported
+        }
     }
 
-    private func confirmation(for command: MediaCommand) -> (String, (MusicOptions) -> Bool)? {
+    private func confirms(_ command: MediaCommand, sample: MediaSnapshot, previous: MediaSnapshot,
+                          acceptedAt: ContinuousClock.Instant) -> Bool {
         switch command {
-        case .setFavorite(let value): ("Favorite", { $0.favorite == value })
-        case .setShuffle(let value): ("Shuffle", { $0.shuffle == value })
-        case .setRepeat(let mode): ("Loop", { $0.repeatMode == mode })
-        default: nil
+        case .play: return sample.playback == .playing
+        case .pause: return sample.playback == .paused || sample.playback == .stopped
+        case .next, .previous:
+            if sample.identity != previous.identity || (sample.playback == .stopped && previous.playback != .stopped) {
+                return true
+            }
+            if let old = previous.positionSeconds, let new = sample.positionSeconds {
+                return new < 2 && old - new > 0.75
+            }
+            return false
+        case .seek(let seconds):
+            guard let duration = previous.durationSeconds, let position = sample.positionSeconds else { return false }
+            let age = acceptedAt.duration(to: sample.sampledAt).components
+            let elapsed = sample.playback == .playing ? max(0, Double(age.seconds) + Double(age.attoseconds) / 1e18) : 0
+            let target = min(duration, max(0, seconds))
+            return abs(position - min(duration, target + elapsed)) <= 1.25
+        case .setFavorite(let value): return sample.options.favorite == value
+        case .setShuffle(let value): return sample.options.shuffle == value
+        case .setRepeat(let value): return sample.options.repeatMode == value
+        case .selectOutput: return false
+        }
+    }
+
+    private func publishReadback(_ sample: MediaSnapshot, detail: MusicSnapshotDetail, revision: UInt64) {
+        guard commandRevision == revision, !commandInFlight else {
+            if state.snapshot?.identity != sample.identity { scheduleRefresh(after: .zero) }
+            return
+        }
+        if let current = state.snapshot, current.sampledAt > sample.sampledAt { return }
+        publishSample(sample, detail: detail, keepingMetadata: true)
+    }
+
+    private func publishSample(_ sample: MediaSnapshot, detail: MusicSnapshotDetail, keepingMetadata: Bool) {
+        if let current = state.snapshot, current.identity == sample.identity {
+            let options = detail.merging(sample.options, into: current.options)
+            let metadata = keepingMetadata ? current : sample
+            publish(.ready(metadata.resampled(position: sample.positionSeconds, at: sample.sampledAt,
+                                               playback: sample.playback, options: options)))
+        } else {
+            publish(.ready(sample))
+        }
+    }
+
+    private func acceptCommandError(_ error: Error) {
+        switch error as? MusicEventError {
+        case .processGone, .consentNeeded, .permissionDenied: accept(error)
+        default: break
         }
     }
 
     private func scheduleRefresh(after delay: Duration) {
         guard session != nil, state != .permissionRequired, state != .consentRequired else { return }
         guard readTask == nil, authorizationTask == nil, !commandInFlight else {
-            refreshPending = true
+            if delay == .zero { refreshPending = true }
             return
         }
         let due = ContinuousClock.now + delay
@@ -322,11 +377,19 @@ final class MusicMediaProvider: MediaProvider {
         timer = nil
         deadline = nil
         guard let session else { return }
+        refreshPending = false
         let revision = commandRevision
+        let previous = state.snapshot
+        let now = ContinuousClock.now
+        let fullRead = lastMetadataRead.map { $0.duration(to: now) >= .seconds(10) } ?? true
+        let refreshOptions = fullRead || (lastOptionsRead.map { $0.duration(to: now) >= .seconds(2) } ?? true)
+        let detail: MusicSnapshotDetail = refreshOptions ? .options : .playback
+        if fullRead { lastMetadataRead = now }
+        if refreshOptions { lastOptionsRead = now }
         readTask = Task { [weak self, events] in
             let result: Result<MediaSnapshot?, any Error>
             do {
-                result = .success(try await events.read(session))
+                result = .success(try await events.sample(session, reusing: fullRead ? nil : previous, detail: detail, afterCommand: false))
             } catch {
                 result = .failure(error)
             }
@@ -335,6 +398,8 @@ final class MusicMediaProvider: MediaProvider {
             let pending = self.refreshPending
             self.refreshPending = false
             guard self.session == session, self.commandRevision == revision else {
+                if fullRead { self.lastMetadataRead = nil }
+                if refreshOptions { self.lastOptionsRead = nil }
                 self.scheduleRefresh(after: .zero)
                 return
             }
@@ -350,15 +415,26 @@ final class MusicMediaProvider: MediaProvider {
                     if let snapshot {
                         let previous = self.state.snapshot
                         retrySoon = previous?.identity != snapshot.identity || previous?.playback != snapshot.playback
+                        if previous?.identity != snapshot.identity {
+                            self.lastOptionsRead = snapshot.sampledAt
+                        }
+                        if self.state.snapshot.map({ $0.sampledAt <= snapshot.sampledAt }) ?? true {
+                            self.publishSample(snapshot, detail: detail, keepingMetadata: !fullRead)
+                        }
+                    } else if !self.commandInFlight {
+                        self.publish(.noTrack)
                     }
-                    self.publish(snapshot.map(ProviderState.ready) ?? .noTrack)
                 }
             case .failure(let error):
+                if fullRead { self.lastMetadataRead = nil }
+                if refreshOptions { self.lastOptionsRead = nil }
                 self.emptyReads = 0
                 self.accept(error)
                 retrySoon = (error as? MusicEventError) == .trackChanged && self.failures < 3
             }
-            let delay = retrySoon || (pending && self.failures == 0) ? .milliseconds(65) : self.refreshInterval
+            let delay: Duration = if pending && self.failures == 0 { .zero }
+                else if retrySoon { .milliseconds(45) }
+                else { self.refreshInterval }
             if !self.commandInFlight { self.scheduleRefresh(after: delay) }
         }
     }
@@ -366,8 +442,8 @@ final class MusicMediaProvider: MediaProvider {
     private var refreshInterval: Duration {
         if failures == 1 && state.snapshot != nil { return .milliseconds(65) }
         if failures > 0 { return .seconds(3 * (1 << min(failures - 1, 3))) }
-        if isExpanded { return .milliseconds(450) }
-        return state.snapshot?.playback == .playing ? .seconds(3) : .seconds(5)
+        if isExpanded { return .milliseconds(250) }
+        return state.snapshot?.playback == .playing ? .seconds(1) : .seconds(2)
     }
 
     private func accept(_ error: any Error) {

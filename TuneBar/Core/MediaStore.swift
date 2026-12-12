@@ -4,7 +4,14 @@ import Observation
 @MainActor
 @Observable
 final class MediaStore {
+    struct PendingAction {
+        let id: UUID
+        let track: TrackIdentity
+        let command: MediaCommand
+    }
+
     private struct QueuedAction {
+        let id: UUID
         let command: MediaCommand
         let track: TrackIdentity
         let followsTrackChanges: Bool
@@ -17,12 +24,13 @@ final class MediaStore {
     private(set) var actionFeedback: String?
     private(set) var startingPlayback: TrackIdentity?
     private(set) var waitingForPositionSince: ContinuousClock.Instant?
-    private(set) var pendingAction: (track: TrackIdentity, command: MediaCommand)?
+    private(set) var pendingActions: [MediaControl: PendingAction] = [:]
 
     private let provider: any MediaProvider
     private var observation: Task<Void, Never>?
     private var startTimeout: Task<Void, Never>?
     @ObservationIgnored private var actions: [QueuedAction] = []
+    @ObservationIgnored private var latestAction: UUID?
     var onTrackChange: ((TrackIdentity?) -> Void)?
     var onSnapshot: ((MediaSnapshot) -> Void)?
     var onPlaybackChange: ((PlaybackState?) -> Void)?
@@ -67,7 +75,12 @@ final class MediaStore {
     func send(_ command: MediaCommand, expectedTrack: TrackIdentity? = nil) async {
         guard let track = expectedTrack ?? state.snapshot?.identity, observation != nil else { return }
         await withCheckedContinuation { completion in
-            actions.append(QueuedAction(command: command, track: track,
+            let id = UUID()
+            latestAction = id
+            pendingActions[command.control] = PendingAction(id: id, track: track, command: command)
+            commandError = nil
+            actionFeedback = nil
+            actions.append(QueuedAction(id: id, command: command, track: track,
                                         followsTrackChanges: expectedTrack == nil && command.followsTrackChanges,
                                         completion: completion))
             guard !isSending else { return }
@@ -80,7 +93,6 @@ final class MediaStore {
         while !actions.isEmpty {
             let action = actions.removeFirst()
             await perform(action)
-            action.completion.resume()
         }
         isSending = false
     }
@@ -90,40 +102,62 @@ final class MediaStore {
         guard observation != nil, let snapshot,
               action.track == snapshot.identity || (action.followsTrackChanges
                 && action.track.sessionGeneration == snapshot.identity.sessionGeneration) else {
-            actionFeedback = "The active track changed."
+            complete(action, error: MusicEventError.trackChanged)
             return
         }
         let identity = snapshot.identity
         let command = action.command
-        pendingAction = (identity, command)
-        commandError = nil
-        actionFeedback = nil
+        let isCurrentControl = pendingActions[command.control]?.id == action.id
+        if isCurrentControl {
+            pendingActions[command.control] = PendingAction(id: action.id, track: identity, command: command)
+        }
         switch command {
         case .seek, .next, .previous, .play, .pause:
             onListeningEvent?(.discontinuity)
         default:
             break
         }
-        if case .play = command, snapshot.playback != .playing {
+        if case .play = command, snapshot.playback != .playing, isCurrentControl {
             clearPlaybackStart()
             startingPlayback = identity
             startTimeout = Task { [weak self] in
                 do { try await Task.sleep(for: .seconds(4)) } catch { return }
                 self?.clearPlaybackStart()
             }
-        } else {
+        } else if command.followsTrackChanges {
             clearPlaybackStart()
         }
-        defer { pendingAction = nil }
         do {
-            try await provider.send(command, expectedTrack: identity)
-            if case .selectOutput(let output) = command {
-                actionFeedback = "Music output: \(output.name)"
+            let confirmation = try await provider.dispatch(command, expectedTrack: identity,
+                                                           followsTrackChanges: action.followsTrackChanges)
+            if let confirmation {
+                Task {
+                    do {
+                        try await confirmation.value
+                        complete(action)
+                    } catch {
+                        complete(action, error: error)
+                    }
+                }
+            } else {
+                complete(action)
             }
         } catch {
-            clearPlaybackStart()
+            complete(action, error: error)
+        }
+    }
+
+    private func complete(_ action: QueuedAction, error: Error? = nil) {
+        defer { action.completion.resume() }
+        guard observation != nil, pendingActions[action.command.control]?.id == action.id else { return }
+        pendingActions[action.command.control] = nil
+        if error != nil, case .play = action.command { clearPlaybackStart() }
+        guard latestAction == action.id else { return }
+        if let error, !(error is CancellationError) {
             commandError = error.localizedDescription
             actionFeedback = error.localizedDescription
+        } else if error == nil, case .selectOutput(let output) = action.command {
+            actionFeedback = "Music output: \(output.name)"
         }
     }
 
@@ -139,6 +173,7 @@ final class MediaStore {
         clearPlaybackStart()
         observation?.cancel()
         observation = nil
+        pendingActions.removeAll()
         for action in actions { action.completion.resume() }
         actions.removeAll()
     }

@@ -14,6 +14,7 @@ struct TrackTextScroll {
 struct ScrollingTrackText: View {
     let value: String
     let font: Font
+    var isActive = true
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var textWidth: CGFloat = 0
@@ -27,7 +28,7 @@ struct ScrollingTrackText: View {
 
     var body: some View {
         let distance = TrackTextScroll.distance(
-            textWidth: textWidth, availableWidth: availableWidth, reduceMotion: reduceMotion
+            textWidth: textWidth, availableWidth: availableWidth, reduceMotion: reduceMotion || !isActive
         )
         label
             .frame(maxWidth: .infinity, alignment: .leading)

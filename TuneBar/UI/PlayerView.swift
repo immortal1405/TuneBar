@@ -1,5 +1,9 @@
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var playerAnimationsActive = true
+}
+
 struct PlayerView: View {
     let store: MediaStore
     var isPreview = true
@@ -10,6 +14,7 @@ struct PlayerView: View {
     var outputPicker: OutputPickerState?
     var isPresented: () -> Bool = { true }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.playerAnimationsActive) private var animationsActive
     @GestureState private var seekDrag: SeekDrag?
     @State private var seekHovered = false
     @FocusState private var seekFocused: Bool
@@ -133,8 +138,8 @@ struct PlayerView: View {
             VStack(alignment: .leading, spacing: isNotch ? 6 : 11) {
                 header(track)
 
-                TimelineView(.animation(minimumInterval: reduceMotion ? 1 : 0.12,
-                                        paused: track.playback != .playing)) { _ in
+                TimelineView(.animation(minimumInterval: reduceMotion ? 1 : 1.0 / 30,
+                                        paused: !animationsActive || track.playback != .playing)) { _ in
                     timeline(track, at: .now)
                 }
 
@@ -147,11 +152,13 @@ struct PlayerView: View {
     private func header(_ track: MediaSnapshot) -> some View {
         HStack(alignment: .top, spacing: 6) {
             VStack(alignment: .leading, spacing: 2) {
-                ScrollingTrackText(value: track.title, font: .system(size: isNotch ? 12 : 15, weight: .semibold))
+                ScrollingTrackText(value: track.title, font: .system(size: isNotch ? 12 : 15, weight: .semibold),
+                                   isActive: animationsActive)
                 let details = [track.artist, isNotch ? nil : track.album]
                     .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
                 if !details.isEmpty {
-                    ScrollingTrackText(value: details, font: .system(size: isNotch ? 10 : 12, weight: .medium))
+                    ScrollingTrackText(value: details, font: .system(size: isNotch ? 10 : 12, weight: .medium),
+                                       isActive: animationsActive)
                         .foregroundStyle(.white.opacity(0.75))
                 }
             }
@@ -160,7 +167,7 @@ struct PlayerView: View {
             .transition(.opacity)
 
             if let confirmed = track.options.favorite {
-                let favorite = if case let .setFavorite(value) = pendingCommand(for: track) { value } else { confirmed }
+                let favorite = if case let .setFavorite(value) = pendingCommand(.favorite, for: track) { value } else { confirmed }
                 control(favorite ? "Remove Favorite" : "Favorite", symbol: favorite ? "heart.fill" : "heart",
                         .setFavorite(!favorite), tint: favorite ? .pink : .white.opacity(0.84), active: favorite)
             }
@@ -203,7 +210,7 @@ struct PlayerView: View {
 
     private func timeline(_ track: MediaSnapshot, at time: ContinuousClock.Instant) -> some View {
         let anchor = TimelineAnchor(snapshot: track, projectsFromZero: isPreview)
-        let pendingSeek: Double? = if case let .seek(seconds) = pendingCommand(for: track),
+        let pendingSeek: Double? = if case let .seek(seconds) = pendingCommand(.seek, for: track),
                                      seconds.isFinite, let duration = track.durationSeconds {
             min(duration, max(0, seconds))
         } else {
@@ -240,12 +247,12 @@ struct PlayerView: View {
 
             if loading {
                 timelineRail(highlighted: false)
-                    .overlay { PlaybackLoadingSweep(reduceMotion: reduceMotion).frame(height: 5) }
+                    .overlay { PlaybackLoadingSweep(reduceMotion: reduceMotion || !animationsActive).frame(height: 5) }
                     .frame(height: isNotch ? 12 : 16)
                     .accessibilityLabel("Loading playback")
             } else if let elapsed, let duration = track.durationSeconds {
                 if track.canSeek {
-                    progressBar(elapsed: elapsed, duration: duration, track: track)
+                    progressBar(elapsed: elapsed, duration: duration, track: track, isSeeking: preview != nil)
                         .id(track.identity)
                 } else {
                     timelineRail(highlighted: false)
@@ -265,13 +272,13 @@ struct PlayerView: View {
             .frame(height: highlighted ? 6 : 5)
     }
 
-    private func progressBar(elapsed: Double, duration: Double, track: MediaSnapshot) -> some View {
+    private func progressBar(elapsed: Double, duration: Double, track: MediaSnapshot, isSeeking: Bool) -> some View {
         let progress = min(1, max(0, elapsed / duration))
         return GeometryReader { geometry in
             let accent = PlayerArtworkPalette(tint: artworkStore?.tint).accent
             let width = geometry.size.width
             let seekPreview = seekPreview(for: track)
-            let thumb = seekHovered || seekFocused || seekPreview != nil
+            let thumb = seekHovered || seekFocused || isSeeking
             let railHeight: CGFloat = thumb ? 6 : 5
             let thumbSize: CGFloat = 9
             ZStack(alignment: .leading) {
@@ -280,13 +287,13 @@ struct PlayerView: View {
                                                startPoint: .leading, endPoint: .trailing))
                     .overlay { Capsule().strokeBorder(.white.opacity(0.19), lineWidth: 0.5) }
                     .frame(width: width * progress, height: railHeight)
-                    .animation(reduceMotion || seekPreview != nil ? nil : .linear(duration: 0.12), value: progress)
+                    .animation(reduceMotion || isSeeking || !animationsActive ? nil : .linear(duration: 1.0 / 30), value: progress)
                 if track.canSeek && thumb {
                     Circle().fill(.white)
                         .overlay { Circle().strokeBorder(accent, lineWidth: 1) }
                         .frame(width: thumbSize, height: thumbSize)
                         .offset(x: max(0, min(width - thumbSize, width * progress - thumbSize / 2)))
-                        .animation(reduceMotion || seekPreview != nil ? nil : .linear(duration: 0.12), value: progress)
+                        .animation(reduceMotion || isSeeking || !animationsActive ? nil : .linear(duration: 1.0 / 30), value: progress)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -363,15 +370,14 @@ struct PlayerView: View {
         let primary = Color.white.opacity(0.94)
         let secondary = Color.white.opacity(0.68)
         let accent = PlayerArtworkPalette(tint: artworkStore?.tint).accent
-        let pending = pendingCommand(for: track)
-        let playing = switch pending {
+        let playing = switch pendingCommand(.playback, for: track) {
         case .play: true
         case .pause: false
         default: track.playback == .playing
         }
         return HStack(spacing: isNotch ? 10 : 6) {
             if let confirmed = track.options.shuffle {
-                let shuffle = if case let .setShuffle(value) = pending { value } else { confirmed }
+                let shuffle = if case let .setShuffle(value) = pendingCommand(.shuffle, for: track) { value } else { confirmed }
                 control(shuffle ? "Turn Shuffle Off" : "Turn Shuffle On", symbol: "shuffle",
                         .setShuffle(!shuffle), tint: shuffle ? accent : secondary, active: shuffle,
                         showsBackground: shuffle)
@@ -392,7 +398,7 @@ struct PlayerView: View {
                         tint: primary, size: 15, showsBackground: false)
             }
             if let confirmed = track.options.repeatMode {
-                let repeatMode = if case let .setRepeat(mode) = pending { mode } else { confirmed }
+                let repeatMode = if case let .setRepeat(mode) = pendingCommand(.repeatMode, for: track) { mode } else { confirmed }
                 let looping = repeatMode != .off
                 let label = switch repeatMode {
                 case .off: "Loop Off"
@@ -410,8 +416,8 @@ struct PlayerView: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: track.capabilities)
     }
 
-    private func pendingCommand(for track: MediaSnapshot) -> MediaCommand? {
-        guard let action = store.pendingAction, action.track == track.identity else { return nil }
+    private func pendingCommand(_ control: MediaControl, for track: MediaSnapshot) -> MediaCommand? {
+        guard let action = store.pendingActions[control], action.track == track.identity else { return nil }
         return action.command
     }
 
