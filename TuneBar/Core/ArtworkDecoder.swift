@@ -27,6 +27,10 @@ enum ArtworkDecoder {
     }
 
     static func decode(_ data: Data) -> TrackArtwork? {
+        thumbnail(data).map(addingPalette)
+    }
+
+    static func thumbnail(_ data: Data) -> TrackArtwork? {
         guard !data.isEmpty, data.count <= maximumBytes,
               let source = CGImageSourceCreateWithData(data as CFData, nil),
               let metadata = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -40,7 +44,11 @@ enum ArtworkDecoder {
             kCGImageSourceShouldCacheImmediately: true,
         ]
         guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        return TrackArtwork(image: image, averageColor: averageColor(of: image), ambientColors: palette(of: image))
+        return TrackArtwork(image: image, averageColor: averageColor(of: image), ambientColors: [])
+    }
+
+    static func addingPalette(_ artwork: TrackArtwork) -> TrackArtwork {
+        TrackArtwork(image: artwork.image, averageColor: artwork.averageColor, ambientColors: palette(of: artwork.image))
     }
 
     private static func palette(of image: CGImage) -> [TrackArtwork.RGB] {

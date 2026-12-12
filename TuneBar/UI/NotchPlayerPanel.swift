@@ -48,7 +48,12 @@ final class NotchPlayerPanel {
         }
     }
 
+    private static let dwell: Duration = .milliseconds(18)
+    private static let exitGrace: Duration = .milliseconds(80)
     private var timer: Timer?
+    private var mouseMonitor: Any?
+    private var localMouseMonitor: Any?
+    private var dwellTask: Task<Void, Never>?
     private var lastPointer: CGPoint?
     private var window: Window?
     private var windowPlacement: NotchPlacement?
@@ -67,7 +72,7 @@ final class NotchPlayerPanel {
     }
     var onVisibilityChange: (Bool) -> Void = { _ in }
     var content: (() -> PlayerView?)?
-    var isVisible: Bool { shownAt != nil }
+    var isVisible: Bool { reveal?.isOpen == true }
 
     func setTrackReady(_ ready: Bool) {
         trackReady = ready
@@ -101,17 +106,33 @@ final class NotchPlayerPanel {
               NSScreen.screens.contains(where: { $0.safeAreaInsets.top > 0 }) else {
             timer?.invalidate()
             timer = nil
+            if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
+            if let localMouseMonitor { NSEvent.removeMonitor(localMouseMonitor) }
+            mouseMonitor = nil
+            localMouseMonitor = nil
             lastPointer = nil
             hide()
             return
         }
         guard timer == nil else { return }
-        let timer = Timer(timeInterval: 0.016, repeats: true) { [weak self] _ in
+        let motion: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged]
+        mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: motion) { [weak self] _ in
+            MainActor.assumeIsolated { self?.samplePointer() }
+        }
+        localMouseMonitor = NSEvent.addLocalMonitorForEvents(matching: motion) { [weak self] event in
+            self?.samplePointer()
+            return event
+        }
+        // Sample as a fallback where the system does not deliver a movement event behind the notch.
+        let timer = Timer(timeInterval: 0.024, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.samplePointer() }
         }
         self.timer = timer
         timer.tolerance = 0.002
         RunLoop.main.add(timer, forMode: .common)
+        if window == nil, let placement = NSScreen.screens.lazy.compactMap({ Self.placement(on: $0) }).first {
+            _ = prepare(at: placement)
+        }
         samplePointer()
     }
 
@@ -127,7 +148,7 @@ final class NotchPlayerPanel {
             if shownAt.trigger.contains(pointer) || shownAt.panel.contains(pointer) {
                 leftAt = nil
             } else if let leftAt {
-                if leftAt.duration(to: now) >= .milliseconds(110) { hide(animated: true) }
+                if leftAt.duration(to: now) >= Self.exitGrace { hide(animated: true) }
             } else {
                 leftAt = now
             }
@@ -136,41 +157,58 @@ final class NotchPlayerPanel {
 
         guard let placement = target(), placement.trigger.contains(pointer) else {
             pending = nil
+            dwellTask?.cancel()
+            dwellTask = nil
             blockedUntilExit = false
             return
         }
         guard !blockedUntilExit else { return }
         if let pending, pending.placement == placement {
-            if pending.enteredAt.duration(to: now) >= .milliseconds(30) { show(at: placement) }
+            if pending.enteredAt.duration(to: now) >= Self.dwell { show(at: placement) }
         } else {
             pending = (placement, now)
+            dwellTask?.cancel()
+            dwellTask = Task { [weak self] in
+                do { try await ContinuousClock().sleep(until: now + Self.dwell) } catch { return }
+                guard let self, self.pending?.enteredAt == now else { return }
+                self.samplePointer()
+            }
         }
     }
 
     private static func placement(at pointer: CGPoint) -> NotchPlacement? {
-        guard let screen = NSScreen.screens.first(where: { $0.frame.contains(pointer) }) else { return nil }
-        return NotchPlacement(
+        NSScreen.screens.first(where: { $0.frame.contains(pointer) }).flatMap { placement(on: $0) }
+    }
+
+    private static func placement(on screen: NSScreen) -> NotchPlacement? {
+        NotchPlacement(
             screen: screen.frame, visible: screen.visibleFrame, topInset: screen.safeAreaInsets.top,
             left: screen.auxiliaryTopLeftArea, right: screen.auxiliaryTopRightArea
         )
     }
 
     private func show(at placement: NotchPlacement) {
-        if let window, windowPlacement == placement, let reveal {
-            closingTask?.cancel()
-            closingTask = nil
-            window.ignoresMouseEvents = false
-            reveal.isOpen = true
-            shownAt = placement
-            pending = nil
-            onVisibilityChange(true)
-            return
-        }
-        guard let content = content?() else { return }
+        guard prepare(at: placement), let window, let reveal else { return }
+        closingTask?.cancel()
+        closingTask = nil
+        dwellTask?.cancel()
+        dwellTask = nil
+        window.ignoresMouseEvents = false
+        shownAt = placement
+        pending = nil
+        window.setFrame(placement.windowFrame, display: false)
+        window.orderFrontRegardless()
+        reveal.isOpen = true
+        onVisibilityChange(true)
+    }
+
+    private func prepare(at placement: NotchPlacement) -> Bool {
+        if window != nil, windowPlacement == placement { return true }
+        guard let content = content?() else { return false }
         closeWindow()
         let reveal = NotchReveal()
         let window = Window(contentRect: placement.windowFrame, styleMask: [.borderless, .nonactivatingPanel],
-                            backing: .buffered, defer: false)
+                            backing: .buffered, defer: true)
         let host = NSHostingView(rootView: NotchPresentation(content: content, placement: placement, reveal: reveal))
         host.sizingOptions = []
         window.contentView = host
@@ -187,27 +225,28 @@ final class NotchPlayerPanel {
         self.window = window
         self.windowPlacement = placement
         self.reveal = reveal
-        shownAt = placement
-        pending = nil
-        window.setFrame(placement.windowFrame, display: true)
-        window.orderFrontRegardless()
-        onVisibilityChange(true)
+        return true
     }
 
     private func hide(animated: Bool = false) {
         pending = nil
+        dwellTask?.cancel()
+        dwellTask = nil
         leftAt = nil
         let wasShown = shownAt != nil
         shownAt = nil
         guard let window else { return }
+        reveal?.isOpen = false
         if wasShown { onVisibilityChange(false) }
-        if animated, let reveal, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        if animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             window.ignoresMouseEvents = true
-            reveal.isOpen = false
-            closingTask = Task { [weak self] in
-                do { try await Task.sleep(for: .milliseconds(190)) } catch { return }
-                self?.closeWindow()
+            closingTask = Task { [weak self, weak window] in
+                do { try await Task.sleep(for: .milliseconds(110)) } catch { return }
+                window?.orderOut(nil)
+                self?.closingTask = nil
             }
+        } else if animated {
+            window.orderOut(nil)
         } else {
             closeWindow()
         }
@@ -225,7 +264,7 @@ final class NotchPlayerPanel {
 
 @MainActor @Observable
 private final class NotchReveal {
-    var isOpen = true
+    var isOpen = false
 }
 
 private struct NotchPresentation: View {
@@ -234,12 +273,12 @@ private struct NotchPresentation: View {
     let placement: NotchPlacement
     let reveal: NotchReveal
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var ready = false
 
     var body: some View {
         let contentLift = min(5, placement.topInset)
-        let visible = reveal.isOpen && (ready || reduceMotion)
+        let visible = reveal.isOpen
         content
+            .environment(\.playerAnimationsActive, visible)
             .offset(y: visible ? 0 : -12)
             .opacity(visible ? 1 : 0)
             .padding(.top, placement.topInset - contentLift + NotchPlacement.topBleed)
@@ -248,12 +287,7 @@ private struct NotchPresentation: View {
             .environment(\.colorScheme, .dark)
             .background(Self.surfaceBlack)
             .clipShape(NotchSurface(reveal: visible ? 1 : 0))
-            .animation(reduceMotion ? nil : .easeOut(duration: reveal.isOpen ? 0.18 : 0.16), value: visible)
-            .task {
-                guard !reduceMotion else { ready = true; return }
-                do { try await Task.sleep(for: .milliseconds(10)) } catch { return }
-                ready = true
-            }
+            .animation(reduceMotion ? nil : .easeOut(duration: visible ? 0.12 : 0.10), value: visible)
     }
 }
 

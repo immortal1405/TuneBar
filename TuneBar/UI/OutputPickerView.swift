@@ -4,13 +4,26 @@ import SwiftUI
 @Observable
 final class OutputPickerState {
     var isPresented = false
-    var choices: Choices?
+    var music: [MusicOutput]?
+    var mac: [SystemAudioOutput]?
+    var musicError: String?
+    @ObservationIgnored private var musicCache: (generation: UInt64, time: ContinuousClock.Instant, outputs: [MusicOutput])?
 
-    struct Choices {
-        let music: [MusicOutput]
-        let mac: [SystemAudioOutput]
-        let musicError: String?
+    func prepare(generation: UInt64, macOutputs: [SystemAudioOutput]?) {
+        mac = macOutputs
+        musicError = nil
+        music = if let musicCache, musicCache.generation == generation,
+                   musicCache.time.duration(to: .now) < .seconds(2) { musicCache.outputs } else { nil }
     }
+
+    func receiveMusic(_ outputs: [MusicOutput], generation: UInt64, error: String?) {
+        music = outputs
+        musicError = error
+        musicCache = error == nil ? (generation, .now, outputs) : nil
+    }
+
+    func invalidateMusic() { musicCache = nil }
+
 }
 
 struct OutputPickerAttachment: View {
@@ -64,11 +77,11 @@ struct OutputPickerView: View {
                 .accessibilityLabel("Close Audio Output")
             }
 
-            if let choices = state.choices {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 5) {
-                        sectionTitle("Music & AirPlay")
-                        ForEach(choices.music) { output in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 5) {
+                    sectionTitle("Music & AirPlay")
+                    if let music = state.music {
+                        ForEach(music) { output in
                             Button {
                                 select(output)
                             } label: {
@@ -78,24 +91,24 @@ struct OutputPickerView: View {
                             .buttonStyle(.plain)
                             .accessibilityAddTraits(output.selected ? [.isSelected] : [])
                         }
-                        if choices.music.isEmpty {
-                            detail(choices.musicError ?? "No Music outputs available")
-                        }
+                        if music.isEmpty { detail(state.musicError ?? "No Music outputs available") }
+                    } else {
+                        finding("Finding Music outputs…")
+                    }
 
-                        sectionTitle("Mac Audio Outputs")
-                            .padding(.top, 5)
-                        ForEach(Array(choices.mac.enumerated()), id: \.offset) { _, output in
+                    sectionTitle("Mac Audio Outputs").padding(.top, 5)
+                    if let mac = state.mac {
+                        ForEach(Array(mac.enumerated()), id: \.offset) { _, output in
                             row(output.name, symbol: output.symbol, selected: output.isDefault)
                                 .accessibilityValue(output.isDefault ? "Current Mac output" : "")
                         }
-                        if choices.mac.isEmpty { detail("No Mac outputs found") }
+                        if mac.isEmpty { detail("No Mac outputs found") }
+                    } else {
+                        finding("Finding Mac outputs…")
                     }
                 }
-                .scrollIndicators(.visible)
-            } else {
-                ProgressView("Finding outputs…")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .scrollIndicators(.visible)
 
             Divider()
             Button(action: openSettings) {
@@ -121,6 +134,13 @@ struct OutputPickerView: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.4), value: palette.secondary)
         .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .contain)
+    }
+
+    private func finding(_ message: String) -> some View {
+        ProgressView(message)
+            .controlSize(.small)
+            .font(.system(size: 11))
+            .padding(.vertical, 3)
     }
 
     private func row(_ name: String, symbol: String, selected: Bool) -> some View {

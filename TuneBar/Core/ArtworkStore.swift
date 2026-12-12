@@ -1,6 +1,5 @@
 import Foundation
 import Observation
-import OSLog
 
 @MainActor
 @Observable
@@ -16,12 +15,14 @@ final class ArtworkStore {
     var onChange: ((TrackArtwork?) -> Void)?
 
     private let provider: MusicMediaProvider
-    private let logger = Logger(subsystem: "local.tunebar.app", category: "Artwork")
     private let catalog = CatalogArtwork()
     private let cache = NSCache<NSString, CacheEntry>()
     private let nativeRetryDelays: [Duration]
     private let nativeRefreshInterval: Duration
     private var task: Task<Void, Never>?
+    private var catalogTask: Task<Void, Never>?
+    private var paletteTask: Task<Void, Never>?
+    private var nativeRefreshAttempts = 0
     private var nextNativeRetry: ContinuousClock.Instant?
     private var requestID = UUID()
     private var track: TrackIdentity?
@@ -32,8 +33,8 @@ final class ArtworkStore {
     private var allowsCatalog = PlayerPreference.catalogArtwork.value()
 
     init(provider: MusicMediaProvider,
-         nativeRetryDelays: [Duration] = [.zero, .milliseconds(120), .milliseconds(450), .seconds(2), .seconds(4)],
-         nativeRefreshInterval: Duration = .seconds(10)) {
+         nativeRetryDelays: [Duration] = [.zero, .milliseconds(80), .milliseconds(230), .milliseconds(550), .seconds(1.1)],
+         nativeRefreshInterval: Duration = .seconds(2)) {
         self.provider = provider
         self.nativeRetryDelays = nativeRetryDelays
         self.nativeRefreshInterval = nativeRefreshInterval
@@ -42,7 +43,10 @@ final class ArtworkStore {
     }
 
     func update(to track: TrackIdentity?, artist: String? = nil, album: String? = nil, title: String? = nil) {
-        guard self.track != track else { return }
+        if self.track == track {
+            guard track != nil, current == nil,
+                  (self.artist != artist || self.album != album || self.title != title) else { return }
+        }
         self.track = track
         self.artist = artist
         self.album = album
@@ -63,6 +67,8 @@ final class ArtworkStore {
         task = Task { [weak self] in
             guard let self else { return }
             if await self.loadNative(for: track, releaseKey: self.releaseKey, requestID: requestID) { return }
+            guard !Task.isCancelled, self.requestID == requestID else { return }
+            self.nativeRefreshAttempts = min(2, self.nativeRefreshAttempts + 1)
             self.scheduleNativeRetry(requestID: requestID)
         }
     }
@@ -79,6 +85,11 @@ final class ArtworkStore {
     private func reload() {
         task?.cancel()
         task = nil
+        catalogTask?.cancel()
+        catalogTask = nil
+        paletteTask?.cancel()
+        paletteTask = nil
+        nativeRefreshAttempts = 0
         nextNativeRetry = nil
         let requestID = UUID()
         self.requestID = requestID
@@ -90,87 +101,99 @@ final class ArtworkStore {
             return
         }
         let releaseKey = self.releaseKey
-        if let entry = cache.object(forKey: cacheKey(for: track)) {
+        let trackKey = cacheKey(for: track)
+        if let entry = cache.object(forKey: trackKey) {
             setCurrent(entry.artwork)
+            if entry.artwork.ambientColors.isEmpty {
+                enrich(entry.artwork, keys: [trackKey, releaseKey].compactMap { $0 }, requestID: requestID)
+            }
             return
         }
+        let catalogKey = releaseKey.map { ("catalog:" + ($0 as String)) as NSString }
+        let cachedNative = releaseKey.flatMap { cache.object(forKey: $0)?.artwork }
+        let cachedCatalog = allowsCatalog ? catalogKey.flatMap { cache.object(forKey: $0)?.artwork } : nil
+        displayingCatalogCover = cachedNative == nil && cachedCatalog != nil
         state = .loading
-        setCurrent(releaseKey.flatMap { cache.object(forKey: $0)?.artwork })
-        let metadata = (artist, album)
-        let title = self.title
-        let lookupOnline = allowsCatalog
-        task = Task { [weak self, catalog, nativeRetryDelays] in
-            var onlineTask: Task<Void, Never>?
-            defer { onlineTask?.cancel() }
+        setCurrent(cachedNative ?? cachedCatalog)
+        if let artwork = current, artwork.ambientColors.isEmpty {
+            enrich(artwork, keys: [displayingCatalogCover ? catalogKey : releaseKey].compactMap { $0 }, requestID: requestID)
+        }
+        if current == nil, allowsCatalog, let artist, let album, let catalogKey {
+            startCatalogLookup(artist: artist, album: album, title: title, key: catalogKey, requestID: requestID)
+        }
+        task = Task { [weak self, nativeRetryDelays] in
             let clock = ContinuousClock()
             let start = clock.now
-            for (attempt, delay) in nativeRetryDelays.enumerated() {
+            for delay in nativeRetryDelays {
                 do { try await clock.sleep(until: start + delay) } catch { return }
                 guard let self else { return }
                 if await self.loadNative(for: track, releaseKey: releaseKey, requestID: requestID) { return }
                 guard !Task.isCancelled, self.requestID == requestID else { return }
-
-                if attempt == 2, lookupOnline, self.current == nil,
-                   let releaseKey, let artist = metadata.0, let album = metadata.1 {
-                    onlineTask = Task { [weak self, catalog] in
-                        let catalogKey = ("catalog:" + (releaseKey as String)) as NSString
-                        let artwork: TrackArtwork?
-                        if let entry = self?.cache.object(forKey: catalogKey) {
-                            artwork = entry.artwork
-                        } else if let data = try? await catalog.cover(artist: artist, album: album, title: title) {
-                            artwork = await Self.decode(data)
-                        } else {
-                            artwork = nil
-                        }
-                        guard let self, !Task.isCancelled, self.requestID == requestID,
-                              self.allowsCatalog, self.current == nil, let artwork else { return }
-                        self.cacheArtwork(artwork, for: catalogKey)
-                        self.displayingCatalogCover = true
-                        self.setCurrent(artwork)
-                        self.logger.notice("Displayed a catalog artwork fallback.")
-                    }
-                }
-            }
-            if let onlineTask {
-                await withTaskCancellationHandler {
-                    await onlineTask.value
-                } onCancel: {
-                    onlineTask.cancel()
-                }
             }
             guard let self, !Task.isCancelled, self.requestID == requestID else { return }
             self.scheduleNativeRetry(requestID: requestID)
-            if self.current == nil {
-                self.state = .failed
-                self.onChange?(nil)
-            }
+            self.markFailureIfFinished()
         }
+    }
+
+    private func startCatalogLookup(artist: String, album: String, title: String?, key: NSString, requestID: UUID) {
+        catalogTask = Task { [weak self, catalog] in
+            do { try await Task.sleep(for: .milliseconds(230)) } catch { return }
+            let data = try? await catalog.cover(artist: artist, album: album, title: title)
+            let artwork: TrackArtwork?
+            if let data, !Task.isCancelled { artwork = await Self.thumbnail(data) } else { artwork = nil }
+            guard let self, !Task.isCancelled, self.requestID == requestID else { return }
+            self.catalogTask = nil
+            if self.allowsCatalog, self.current == nil, let artwork {
+                self.displayingCatalogCover = true
+                self.show(artwork, keys: [key], requestID: requestID)
+            }
+            self.markFailureIfFinished()
+        }
+    }
+
+    private func markFailureIfFinished() {
+        guard current == nil, catalogTask == nil, nextNativeRetry != nil else { return }
+        state = .failed
+        onChange?(nil)
     }
 
     private func scheduleNativeRetry(requestID: UUID) {
         guard !Task.isCancelled, self.requestID == requestID else { return }
-        nextNativeRetry = ContinuousClock.now + nativeRefreshInterval
+        nextNativeRetry = ContinuousClock.now + nativeRefreshInterval * (1 << nativeRefreshAttempts)
     }
 
     private func loadNative(for track: TrackIdentity, releaseKey: NSString?, requestID: UUID) async -> Bool {
         let data = try? await provider.artwork(for: track)
-        guard !Task.isCancelled, self.requestID == requestID else { return false }
-        logger.debug("Native artwork bytes: \(data?.count ?? 0, privacy: .public)")
-        guard let data else { return false }
-        let artwork = await Self.decode(data)
-        guard !Task.isCancelled, self.requestID == requestID else { return false }
-        logger.debug("Native artwork decode and downsample: \(artwork != nil, privacy: .public)")
-        guard let artwork else { return false }
-        cacheArtwork(artwork, for: cacheKey(for: track))
-        if let releaseKey { cacheArtwork(artwork, for: releaseKey) }
+        guard !Task.isCancelled, self.requestID == requestID, let data else { return false }
+        let artwork = await Self.thumbnail(data)
+        guard !Task.isCancelled, self.requestID == requestID, let artwork else { return false }
+        catalogTask?.cancel()
+        catalogTask = nil
         displayingCatalogCover = false
-        setCurrent(artwork)
-        logger.debug("Assigned native artwork to the active track.")
+        show(artwork, keys: [cacheKey(for: track), releaseKey].compactMap { $0 }, requestID: requestID)
         return true
     }
 
-    private static func decode(_ data: Data) async -> TrackArtwork? {
-        await Task.detached(priority: .utility) { ArtworkDecoder.decode(data) }.value
+    private static func thumbnail(_ data: Data) async -> TrackArtwork? {
+        await Task.detached(priority: .userInitiated) { ArtworkDecoder.thumbnail(data) }.value
+    }
+
+    private func show(_ artwork: TrackArtwork, keys: [NSString], requestID: UUID) {
+        for key in keys { cacheArtwork(artwork, for: key) }
+        setCurrent(artwork)
+        enrich(artwork, keys: keys, requestID: requestID)
+    }
+
+    private func enrich(_ artwork: TrackArtwork, keys: [NSString], requestID: UUID) {
+        paletteTask?.cancel()
+        paletteTask = Task { [weak self] in
+            let enriched = await Task.detached(priority: .utility) { ArtworkDecoder.addingPalette(artwork) }.value
+            guard let self, !Task.isCancelled, self.requestID == requestID,
+                  self.current?.image === artwork.image else { return }
+            for key in keys { self.cacheArtwork(enriched, for: key) }
+            self.setCurrent(enriched)
+        }
     }
 
     private func cacheArtwork(_ artwork: TrackArtwork, for key: NSString) {

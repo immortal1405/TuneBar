@@ -17,6 +17,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private let statusDisc = StatusDiscView()
     private var statusDiscOffset: NSLayoutConstraint?
+    private var statusImageWidth: CGFloat?
     private let waveform = StatusWaveformView()
     private let statusSelection = StatusSelectionView()
     private let statusArtGap: CGFloat = 4
@@ -26,6 +27,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     private var workspaceObservers: [NSObjectProtocol] = []
     private var settingsWindow: NSWindow?
     private var playerMenuTask: Task<Void, Never>?
+    private var macOutputTask: Task<[SystemAudioOutput]?, Never>?
+    private var macOutputCache: (time: ContinuousClock.Instant, outputs: [SystemAudioOutput])?
     private var previewProvider: MockMediaProvider?
     private var musicProvider: MusicMediaProvider?
     private var store: MediaStore?
@@ -46,14 +49,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             store?.onListeningEvent = { [weak lastFM] event in lastFM?.receive(event) }
             let artwork = ArtworkStore(provider: provider)
             artwork.onChange = { [weak self] image in self?.updateStatusImage(image) }
-            store?.onSnapshot = { [weak artwork] snapshot in artwork?.refreshNativeIfNeeded(for: snapshot.identity) }
+            store?.onSnapshot = { [weak artwork] snapshot in
+                artwork?.update(to: snapshot.identity, artist: snapshot.artist, album: snapshot.album, title: snapshot.title)
+                artwork?.refreshNativeIfNeeded(for: snapshot.identity)
+            }
             artworkStore = artwork
             provider.startMonitoring()
         }
 
         store?.onTrackChange = { [weak self] track in
-            let snapshot = self?.store?.state.snapshot
-            self?.artworkStore?.update(to: track, artist: snapshot?.artist, album: snapshot?.album, title: snapshot?.title)
+            if track == nil { self?.artworkStore?.update(to: nil) }
             self?.notchPanel.setTrackReady(track != nil)
             if self?.outputPicker.isPresented == true { self?.closeOutputPicker() }
         }
@@ -65,6 +70,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             if !visible { self.closeOutputPicker() }
             self.notchPanel.setClickPlayerOpen(visible)
             self.musicProvider?.setExpanded(visible)
+            if visible, self.musicProvider != nil, self.cachedMacOutputs == nil {
+                Task { [weak self] in _ = await self?.discoverMacOutputs() }
+            }
         }
         notchPanel.onVisibilityChange = { [weak self] visible in
             self?.musicProvider?.setExpanded(visible)
@@ -110,6 +118,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             ])
         }
         statusItem = item
+        Task { [weak self] in
+            guard let self, let store = self.store else { return }
+            self.clickPanel.prepare { self.clickContent(store: store) }
+        }
         updateStatusImage(nil)
         updateStatusVisibility()
     }
@@ -154,11 +166,17 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         let trailingSpace = waveform.isHidden ? 0 : statusArtGap + StatusWaveformView.width
         statusDiscOffset?.constant = -trailingSpace / 2
         if statusDisc.isHidden, waveform.isHidden {
-            button.image = NSImage(systemSymbolName: "music.note", accessibilityDescription: nil)
+            if statusImageWidth != nil || button.image == nil {
+                statusImageWidth = nil
+                button.image = NSImage(systemSymbolName: "music.note", accessibilityDescription: nil)
+            }
             return
         }
         let size = StatusDiscView.diameter
-        button.image = NSImage(size: CGSize(width: size + trailingSpace, height: size), flipped: false) { _ in true }
+        let width = size + trailingSpace
+        guard statusImageWidth != width else { return }
+        statusImageWidth = width
+        button.image = NSImage(size: CGSize(width: width, height: size), flipped: false) { _ in true }
     }
 
     private func startPreview() {
@@ -237,45 +255,61 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         guard playerMenuTask == nil, let provider = musicProvider, let store,
               let track = store.state.snapshot?.identity else { return }
-        outputPicker.choices = nil
+        outputPicker.prepare(generation: track.sessionGeneration, macOutputs: cachedMacOutputs)
         clickPanel.setOutputPickerVisible(true)
-        let motion: Animation? = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeInOut(duration: 0.18)
+        let motion: Animation? = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeOut(duration: 0.11)
         withAnimation(motion) { outputPicker.isPresented = true }
 
         playerMenuTask = Task { [weak self] in
             guard let self else { return }
-            defer {
-                if !Task.isCancelled { self.playerMenuTask = nil }
-            }
-            let discovery = Task.detached(priority: .userInitiated) { try SystemAudioOutput.discover() }
-            let music: [MusicOutput]
-            let errorMessage: String?
+            defer { if !Task.isCancelled { self.playerMenuTask = nil } }
+            async let mac: Void = self.showMacOutputs(for: track)
             do {
-                music = try await provider.outputs()
-                errorMessage = nil
+                let music = try await provider.outputs()
+                if !Task.isCancelled, outputPicker.isPresented, store.state.snapshot?.identity == track {
+                    outputPicker.receiveMusic(music, generation: track.sessionGeneration, error: nil)
+                }
             } catch {
-                music = []
-                errorMessage = error.localizedDescription
+                if !Task.isCancelled, outputPicker.isPresented, store.state.snapshot?.identity == track {
+                    outputPicker.receiveMusic([], generation: track.sessionGeneration, error: error.localizedDescription)
+                }
             }
-            let mac = (try? await discovery.value) ?? []
-            guard !Task.isCancelled, self.outputPicker.isPresented,
-                  store.state.snapshot?.identity == track else { return }
-            withAnimation(motion) {
-                self.outputPicker.choices = OutputPickerState.Choices(music: music, mac: mac, musicError: errorMessage)
-            }
+            await mac
         }
+    }
+
+    private var cachedMacOutputs: [SystemAudioOutput]? {
+        guard let macOutputCache, macOutputCache.time.duration(to: .now) < .seconds(5) else { return nil }
+        return macOutputCache.outputs
+    }
+
+    private func discoverMacOutputs() async -> [SystemAudioOutput] {
+        if let macOutputTask { return await macOutputTask.value ?? [] }
+        let task = Task.detached(priority: .userInitiated) { try? SystemAudioOutput.discover() }
+        macOutputTask = task
+        let outputs = await task.value
+        macOutputTask = nil
+        if let outputs { macOutputCache = (.now, outputs) }
+        return outputs ?? []
+    }
+
+    private func showMacOutputs(for track: TrackIdentity) async {
+        let outputs = await discoverMacOutputs()
+        guard !Task.isCancelled, outputPicker.isPresented, store?.state.snapshot?.identity == track else { return }
+        outputPicker.mac = outputs
     }
 
     private func closeOutputPicker() {
         playerMenuTask?.cancel()
         playerMenuTask = nil
-        let motion: Animation? = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeInOut(duration: 0.18)
+        let motion: Animation? = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeOut(duration: 0.11)
         withAnimation(motion) { outputPicker.isPresented = false }
         clickPanel.setOutputPickerVisible(false)
     }
 
     private func selectOutput(_ output: MusicOutput) {
         guard let store, let track = store.state.snapshot?.identity else { return }
+        outputPicker.invalidateMusic()
         closeOutputPicker()
         Task { await store.send(.selectOutput(output), expectedTrack: track) }
     }

@@ -37,18 +37,38 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
     }
 
     private var window: Window?
+    private var closeTask: Task<Void, Never>?
+    private let presentation = ClickPresentation()
     private weak var anchor: NSStatusBarButton?
     private var mouseMonitor: Any?
     private var localMonitor: Any?
     private let logger = Logger(subsystem: "local.tunebar.app", category: "ClickPlayer")
     var onVisibilityChange: (Bool) -> Void = { _ in }
-    var isVisible: Bool { window?.isVisible == true }
+    var isVisible: Bool { presentation.isOpen }
+
+    func prepare<Content: View>(@ViewBuilder content: () -> Content) {
+        guard window == nil else { return }
+        let size = PlayerPlacement.clickSize
+        let window = Window(contentRect: CGRect(origin: .zero, size: size),
+                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        let host = NSHostingView(rootView: PlayerPresentation(content: content(), presentation: presentation))
+        host.sizingOptions = []
+        window.contentView = host
+        window.isOpaque = false
+        window.backgroundColor = .clear
+        window.hasShadow = true
+        window.level = .popUpMenu
+        window.animationBehavior = .none
+        window.collectionBehavior = [.moveToActiveSpace, .transient, .fullScreenNone, .canJoinAllApplications]
+        window.isReleasedWhenClosed = false
+        self.window = window
+    }
 
     func show<Content: View>(
         under button: NSStatusBarButton, aligningTo icon: NSView? = nil,
-        activationPoint: CGPoint? = nil, content: Content
+        activationPoint: CGPoint? = nil, content: @autoclosure () -> Content
     ) {
-        guard let buttonWindow = button.window else { return }
+        guard !isVisible, let buttonWindow = button.window else { return }
         button.layoutSubtreeIfNeeded()
         let anchorFrame = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
         let iconFrame = icon.map { buttonWindow.convertToScreen($0.convert($0.bounds, to: nil)) }
@@ -64,24 +84,17 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
         let frame = PlayerPlacement.click(
             leadingX: anchorX, size: size, visibleFrame: screen.visibleFrame, menuBarBottom: menuBarBottom
         )
-        let window = Window(contentRect: frame, styleMask: [.borderless, .nonactivatingPanel],
-                            backing: .buffered, defer: false)
-        let host = NSHostingView(rootView: PlayerPresentation(content: content))
-        host.sizingOptions = []
-        window.contentView = host
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.hasShadow = true
-        window.level = .popUpMenu
-        window.animationBehavior = .none
-        window.collectionBehavior = [.moveToActiveSpace, .transient, .canJoinAllApplications]
-        window.isReleasedWhenClosed = false
+        prepare(content: content)
+        guard let window else { return }
+        closeTask?.cancel()
+        closeTask = nil
         window.delegate = self
-        self.window = window
+        window.ignoresMouseEvents = false
         anchor = button
-        onVisibilityChange(true)
-        window.setFrame(frame, display: true)
+        window.setFrame(frame, display: false)
         window.makeKeyAndOrderFront(nil)
+        presentation.isOpen = true
+        onVisibilityChange(true)
         installMonitors()
         let gap = min(menuBarBottom, screen.visibleFrame.maxY) - window.frame.maxY
         let offset = window.frame.minX - anchorX
@@ -89,24 +102,23 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
     }
 
     func dismiss() {
-        guard let window else { return }
+        guard isVisible, let window else { return }
         if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
         if let localMonitor { NSEvent.removeMonitor(localMonitor) }
         mouseMonitor = nil
         localMonitor = nil
-        self.window = nil
         anchor = nil
         window.delegate = nil
+        window.ignoresMouseEvents = true
+        presentation.isOpen = false
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
-            window.close()
+            window.orderOut(nil)
         } else {
-            window.ignoresMouseEvents = true
-            NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.15
-                context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                window.animator().alphaValue = 0
-            } completionHandler: {
-                Task { @MainActor in window.close() }
+            closeTask = Task { [weak self, weak window] in
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                guard let self, !self.isVisible else { return }
+                window?.orderOut(nil)
+                self.closeTask = nil
             }
         }
         onVisibilityChange(false)
@@ -119,14 +131,14 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
     }
 
     func setOutputPickerVisible(_ visible: Bool) {
-        guard let window else { return }
+        guard isVisible, let window else { return }
         let extra = visible ? OutputPickerView.height + OutputPickerView.spacing : 0
         let frame = PlayerPlacement.resizing(window.frame, toHeight: PlayerPlacement.clickSize.height + extra)
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             window.setFrame(frame, display: true)
         } else {
             NSAnimationContext.runAnimationGroup { context in
-                context.duration = 0.18
+                context.duration = 0.11
                 context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 window.animator().setFrame(frame, display: true)
             }
@@ -163,19 +175,22 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
     }
 }
 
+@MainActor @Observable
+private final class ClickPresentation {
+    var isOpen = false
+}
+
 private struct PlayerPresentation<Content: View>: View {
     let content: Content
-    @State private var visible = false
+    let presentation: ClickPresentation
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         content
-            .scaleEffect(visible || reduceMotion ? 1 : 0.96, anchor: .topLeading)
-            .opacity(visible || reduceMotion ? 1 : 0)
-            .onAppear {
-                withAnimation(reduceMotion ? nil : .smooth(duration: 0.16)) {
-                    visible = true
-                }
-            }
+            .environment(\.playerAnimationsActive, presentation.isOpen)
+            .scaleEffect(presentation.isOpen || reduceMotion ? 1 : 0.985, anchor: .topLeading)
+            .opacity(presentation.isOpen || reduceMotion ? 1 : 0)
+            .animation(reduceMotion ? nil : .easeOut(duration: presentation.isOpen ? 0.11 : 0.09),
+                       value: presentation.isOpen)
     }
 }
