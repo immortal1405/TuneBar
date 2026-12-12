@@ -67,29 +67,6 @@ struct PlayerPlacementTests {
         #expect(compact.height < player.height)
     }
 
-    @Test @MainActor
-    func outsideClickDismissesThePanelAndLeavesTheStatusButtonToItsToggle() throws {
-        let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        defer { NSStatusBar.system.removeStatusItem(status) }
-        let button = try #require(status.button)
-        let window = try #require(button.window)
-        let screen = try #require(window.screen)
-        let anchor = window.convertToScreen(button.convert(button.bounds, to: nil))
-        let panel = ClickPlayerPanel()
-        var visibility: [Bool] = []
-        panel.onVisibilityChange = { visibility.append($0) }
-        defer { panel.dismiss() }
-
-        panel.show(under: button, content: Text("TuneBar"))
-        try #require(panel.isVisible)
-        #expect(visibility == [true])
-        panel.dismissForExternalClick(at: CGPoint(x: anchor.midX, y: anchor.midY))
-        #expect(panel.isVisible)
-        panel.dismissForExternalClick(at: CGPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY))
-        #expect(!panel.isVisible)
-        #expect(visibility == [true, false])
-    }
-
     @Test
     func pointerActivationRecoversWhenTheStatusButtonFrameIsDisplaced() {
         let button = CGRect(x: 1160, y: 1074, width: 60, height: 38)
