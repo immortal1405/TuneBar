@@ -2,6 +2,18 @@ import ServiceManagement
 import SwiftUI
 
 struct SettingsView: View {
+    private enum Page: String, CaseIterable {
+        case general = "General"
+        case lastFM = "Last.fm"
+
+        var symbol: String {
+            switch self {
+            case .general: "slider.horizontal.3"
+            case .lastFM: "music.note.list"
+            }
+        }
+    }
+
     let store: MediaStore
     let scenarios: [MockScenario]
     let onSelect: (MockScenario.ID) -> Void
@@ -10,66 +22,149 @@ struct SettingsView: View {
     let onCatalogLookupChange: (Bool) -> Void
     let onIdleVisibilityChange: () -> Void
     var lastFM: LastFMModel?
+    @State private var page: Page = .general
     @State private var selection = "closed"
+    @Environment(\.colorScheme) private var colorScheme
     @AppStorage(PlayerPreference.notchHover.rawValue) private var notchHoverEnabled = PlayerPreference.notchHover.defaultValue
     @AppStorage(PlayerPreference.catalogArtwork.rawValue) private var catalogLookupEnabled = PlayerPreference.catalogArtwork.defaultValue
     @AppStorage(PlayerPreference.hideWhenIdle.rawValue) private var hideWhenIdle = PlayerPreference.hideWhenIdle.defaultValue
     @AppStorage(PlayerPreference.totalDuration.rawValue) private var showsTotalDuration = PlayerPreference.totalDuration.defaultValue
 
+    private var accent: Color {
+        colorScheme == .dark ? Color(red: 0.81, green: 0.64, blue: 0.45) : Color(red: 0.51, green: 0.32, blue: 0.17)
+    }
+
     var body: some View {
         if let lastFM {
-            TabView {
-                general.tabItem { Label("General", systemImage: "gearshape") }
-                LastFMSettingsView(model: lastFM)
-                    .tabItem { Label("Last.fm", systemImage: "music.note.list") }
+            HStack(spacing: 0) {
+                navigation
+                Divider()
+                ZStack {
+                    general.settingsPageVisibility(page == .general)
+                    LastFMSettingsView(model: lastFM, isSelected: page == .lastFM)
+                        .settingsPageVisibility(page == .lastFM)
+                }
             }
-            .frame(width: 450, height: 465)
+            .frame(width: 650, height: 530)
+            .background(Color(nsColor: .windowBackgroundColor))
+            .tint(accent)
         } else {
-            general.frame(width: 370, height: scenarios.isEmpty ? 365 : 145)
+            general.frame(width: 445, height: scenarios.isEmpty ? 530 : 285)
+                .tint(accent)
         }
     }
 
+    private var navigation: some View {
+        VStack(spacing: 5) {
+            ForEach(Page.allCases, id: \.self) { item in
+                Button {
+                    page = item
+                } label: {
+                    Label {
+                        Text(item.rawValue).font(.system(size: 13, weight: page == item ? .semibold : .medium))
+                    } icon: {
+                        Image(systemName: item.symbol)
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(width: 18)
+                            .foregroundStyle(page == item ? accent : .secondary)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(SettingsNavigationStyle(selected: page == item, accent: accent))
+                .accessibilityAddTraits(page == item ? .isSelected : [])
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 24)
+        .frame(width: 148)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.52))
+    }
+
     private var general: some View {
-        Form {
-            Toggle("Show player on notch hover", isOn: $notchHoverEnabled)
-                .onChange(of: notchHoverEnabled) { _, enabled in onNotchHoverChange(enabled) }
+        SettingsPage("General") {
             if scenarios.isEmpty {
-                LaunchAtLoginSetting()
-                Toggle("Hide menu-bar icon when idle", isOn: $hideWhenIdle)
-                    .onChange(of: hideWhenIdle) { _, _ in onIdleVisibilityChange() }
-                Text("With the icon hidden, open TuneBar again from Spotlight to show Settings.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Toggle("Show total duration", isOn: $showsTotalDuration)
-                Toggle("Look up missing album covers", isOn: $catalogLookupEnabled)
-                    .onChange(of: catalogLookupEnabled) { _, enabled in onCatalogLookupChange(enabled) }
-                Text("When Music supplies no cover, look up the song, artist, and album in Apple’s catalog or MusicBrainz and Cover Art Archive.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text(store.state.musicStatus)
-                    .fixedSize(horizontal: false, vertical: true)
-                if let action = store.state.musicAction {
-                    Button(action, action: retry)
-                }
-                if hideWhenIdle {
-                    Button("Quit TuneBar") { NSApp.terminate(nil) }
-                }
-            } else {
-                Picker("Playback preview", selection: $selection) {
-                    ForEach(scenarios) { scenario in
-                        Text(scenario.title).tag(scenario.id)
+                SettingsGroup("Connection") {
+                    HStack(spacing: 12) {
+                        let connected = store.state.snapshot != nil
+                        SettingsRowLabel("Apple Music", detail: connected ? "Connected" : store.state.musicStatus,
+                                         symbol: connected ? "checkmark.circle" : "music.note")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if let action = store.state.musicAction {
+                            Button(action, action: retry)
+                        }
                     }
                 }
-                .onChange(of: selection) { _, id in onSelect(id) }
-                Text("This build uses sample playback data. You can see the selected state in the menu bar player.")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                SettingsGroup("Playback") {
+                    SettingsToggle("Show player on notch hover", symbol: "rectangle.topthird.inset.filled",
+                                   isOn: $notchHoverEnabled)
+                        .onChange(of: notchHoverEnabled) { _, enabled in onNotchHoverChange(enabled) }
+                    Divider()
+                    SettingsToggle("Show total duration", detail: "Show the track length on the right of the timeline.",
+                                   symbol: "clock", isOn: $showsTotalDuration)
+                    Divider()
+                    SettingsToggle("Look up missing album covers",
+                                   detail: "Search Apple’s catalog or MusicBrainz and Cover Art Archive using the song, artist, and album.",
+                                   symbol: "photo", isOn: $catalogLookupEnabled)
+                        .onChange(of: catalogLookupEnabled) { _, enabled in onCatalogLookupChange(enabled) }
+                }
+                SettingsGroup("Menu bar") {
+                    LaunchAtLoginSetting()
+                    Divider()
+                    SettingsToggle("Hide the icon when idle", detail: "Reopen TuneBar from Spotlight to get back to Settings.",
+                                   symbol: "menubar.rectangle", isOn: $hideWhenIdle)
+                        .onChange(of: hideWhenIdle) { _, _ in onIdleVisibilityChange() }
+                    if hideWhenIdle {
+                        Button("Quit TuneBar") { NSApp.terminate(nil) }
+                    }
+                }
+            } else {
+                SettingsGroup("Playback preview") {
+                    SettingsToggle("Show player on notch hover", symbol: "rectangle.topthird.inset.filled",
+                                   isOn: $notchHoverEnabled)
+                        .onChange(of: notchHoverEnabled) { _, enabled in onNotchHoverChange(enabled) }
+                    Divider()
+                    Picker("Sample playback", selection: $selection) {
+                        ForEach(scenarios) { scenario in
+                            Text(scenario.title).tag(scenario.id)
+                        }
+                    }
+                    .onChange(of: selection) { _, id in onSelect(id) }
+                }
             }
         }
-        .padding(20)
+    }
+}
+
+private struct SettingsNavigationStyle: ButtonStyle {
+    let selected: Bool
+    let accent: Color
+    @State private var hovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 8)
+        configuration.label
+            .padding(.horizontal, 10)
+            .frame(height: 36)
+            .foregroundStyle(.primary)
+            .background {
+                if selected {
+                    shape.fill(accent.opacity(configuration.isPressed ? 0.24 : 0.15))
+                } else if hovered || configuration.isPressed {
+                    shape.fill(.primary.opacity(configuration.isPressed ? 0.10 : 0.055))
+                }
+            }
+            .contentShape(shape)
+            .onHover { hovered = $0 }
+    }
+}
+
+private extension View {
+    func settingsPageVisibility(_ isVisible: Bool) -> some View {
+        opacity(isVisible ? 1 : 0)
+            .allowsHitTesting(isVisible)
+            .disabled(!isVisible)
+            .accessibilityHidden(!isVisible)
     }
 }
 
@@ -82,7 +177,7 @@ private struct LaunchAtLoginSetting: View {
     }
 
     var body: some View {
-        Toggle("Launch at login", isOn: Binding(get: { isRegistered }, set: setRegistered))
+        SettingsToggle("Launch at login", symbol: "power", isOn: Binding(get: { isRegistered }, set: setRegistered))
             .onAppear(perform: refreshStatus)
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 refreshStatus()
