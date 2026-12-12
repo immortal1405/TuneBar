@@ -82,6 +82,10 @@ final class StatusDiscView: NSView {
         }
     }
 
+    func stopArtworkTransition() {
+        picture.removeAnimation(forKey: "discArtwork")
+    }
+
     private func updateColor() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.borderColor = NSColor.labelColor.withAlphaComponent(0.38).cgColor

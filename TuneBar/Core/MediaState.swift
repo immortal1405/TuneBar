@@ -102,6 +102,10 @@ enum ProviderState: Equatable, Sendable {
     case ready(MediaSnapshot)
     case unavailable(String)
 
+    var isIdle: Bool {
+        self == .closed || self == .noTrack
+    }
+
     var snapshot: MediaSnapshot? {
         guard case let .ready(snapshot) = self else { return nil }
         return snapshot

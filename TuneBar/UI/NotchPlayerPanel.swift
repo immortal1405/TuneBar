@@ -33,10 +33,6 @@ struct NotchPlacement: Equatable {
     }
 }
 
-enum PlayerPreferences {
-    static let notchHoverKey = "notchHoverEnabled"
-}
-
 @MainActor
 final class NotchPlayerPanel {
     private final class Window: NSPanel {
@@ -66,7 +62,7 @@ final class NotchPlayerPanel {
     private var trackReady = false
     private var sessionAvailable = true
     private var displaysAwake = true
-    var isEnabled = UserDefaults.standard.object(forKey: PlayerPreferences.notchHoverKey) as? Bool ?? true {
+    var isEnabled = PlayerPreference.notchHover.value() {
         didSet { updateSampling() }
     }
     var onVisibilityChange: (Bool) -> Void = { _ in }
@@ -185,7 +181,8 @@ final class NotchPlayerPanel {
         window.animationBehavior = .none
         window.collectionBehavior = [.moveToActiveSpace, .transient, .fullScreenNone, .canJoinAllApplications]
         window.isReleasedWhenClosed = false
-        window.becomesKeyOnlyIfNeeded = true
+        // Ordering keeps hover passive. An explicit click can make the panel key for keyboard use.
+        window.becomesKeyOnlyIfNeeded = false
         window.onEscape = { [weak self] in self?.resetContext() }
         self.window = window
         self.windowPlacement = placement

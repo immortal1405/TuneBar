@@ -16,6 +16,7 @@ final class MediaStore {
     private var startTimeout: Task<Void, Never>?
     var onTrackChange: ((TrackIdentity?) -> Void)?
     var onPlaybackChange: ((PlaybackState?) -> Void)?
+    var onIdleChange: (() -> Void)?
 
     init(provider: any MediaProvider, initial: ProviderState) {
         self.provider = provider
@@ -25,6 +26,7 @@ final class MediaStore {
                 guard let self else { return }
                 let previousTrack = self.state.snapshot?.identity
                 let previousPlayback = self.state.snapshot?.playback
+                let wasIdle = self.state.isIdle
                 if self.state != state { self.commandError = nil }
                 self.state = state
                 let track = state.snapshot?.identity
@@ -34,6 +36,7 @@ final class MediaStore {
                     self.clearPlaybackStart()
                 }
                 if playback != previousPlayback { self.onPlaybackChange?(playback) }
+                if wasIdle != state.isIdle { self.onIdleChange?() }
             }
         }
     }

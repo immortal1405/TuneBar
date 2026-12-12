@@ -5,6 +5,40 @@ import Testing
 
 struct PlaybackTests {
     @Test
+    func onlyClosedMusicAndNoTrackAreIdle() throws {
+        #expect(ProviderState.closed.isIdle)
+        #expect(ProviderState.noTrack.isIdle)
+        #expect(!ProviderState.connecting.isIdle)
+        #expect(!ProviderState.consentRequired.isIdle)
+        #expect(!ProviderState.permissionRequired.isIdle)
+        #expect(!ProviderState.unavailable("Timed out").isIdle)
+        #expect(try !fixture("paused").state.isIdle)
+        #expect(try !fixture("stopped").state.isIdle)
+    }
+
+    @Test
+    func preferencesKeepExistingDefaultsAndStoredKeys() throws {
+        let suite = "TuneBarTests.\(UUID())"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        #expect(PlayerPreference.notchHover.value(in: defaults))
+        #expect(!PlayerPreference.hideWhenIdle.value(in: defaults))
+        #expect(!PlayerPreference.totalDuration.value(in: defaults))
+        #expect(!PlayerPreference.catalogArtwork.value(in: defaults))
+
+        defaults.set(false, forKey: "notchHoverEnabled")
+        defaults.set(true, forKey: "hideWhenIdle")
+        defaults.set(true, forKey: "playerShowsTotalDuration")
+        defaults.set(true, forKey: "lookupMissingAlbumCovers")
+        let reopened = try #require(UserDefaults(suiteName: suite))
+        #expect(!PlayerPreference.notchHover.value(in: reopened))
+        #expect(PlayerPreference.hideWhenIdle.value(in: reopened))
+        #expect(PlayerPreference.totalDuration.value(in: reopened))
+        #expect(PlayerPreference.catalogArtwork.value(in: reopened))
+    }
+
+    @Test
     func trackTextScrollsOnlyWhenItOverflowsAndMotionIsAllowed() {
         #expect(TrackTextScroll.distance(textWidth: 140, availableWidth: 150, reduceMotion: false) == nil)
         #expect(TrackTextScroll.distance(textWidth: 151, availableWidth: 150, reduceMotion: false) == nil)

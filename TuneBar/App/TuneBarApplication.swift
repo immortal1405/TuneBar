@@ -53,6 +53,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             if self?.outputPicker.isPresented == true { self?.closeOutputPicker() }
         }
         store?.onPlaybackChange = { [weak self] playback in self?.updateStatusPlayback(playback) }
+        store?.onIdleChange = { [weak self] in self?.updateStatusVisibility() }
         clickPanel.onVisibilityChange = { [weak self] visible in
             guard let self else { return }
             self.statusSelection.panelOpen = visible
@@ -72,6 +73,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         if let button = item.button {
             let label = previewProvider == nil ? "TuneBar" : "TuneBar Preview"
             button.setAccessibilityLabel(label)
+            button.setAccessibilityCustomActions([
+                NSAccessibilityCustomAction(name: "Show TuneBar Menu", target: self,
+                                            selector: #selector(showAccessibleStatusMenu))
+            ])
             button.toolTip = label
             button.target = self
             button.action = #selector(statusItemClicked)
@@ -101,6 +106,26 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         statusItem = item
         updateStatusImage(nil)
+        updateStatusVisibility()
+    }
+
+    private func updateStatusVisibility() {
+        guard let statusItem else { return }
+        let hide = previewProvider == nil && PlayerPreference.hideWhenIdle.value() && store?.state.isIdle == true
+        if hide { clickPanel.dismiss() }
+        statusItem.isVisible = !hide
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard statusItem?.isVisible == false else { return true }
+        showSettings()
+        return false
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        if statusItem?.isVisible == false && settingsWindow?.isVisible != true {
+            showSettings()
+        }
     }
 
     private func updateStatusPlayback(_ playback: PlaybackState?) {
@@ -267,6 +292,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.popUp(positioning: nil, at: CGPoint(x: button.bounds.minX, y: button.bounds.maxY), in: button)
     }
 
+    @objc private func showAccessibleStatusMenu() -> Bool {
+        showStatusMenu()
+        return true
+    }
+
     @objc private func openMusic() {
         guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: MusicProcess.bundleID) else { return }
         NSWorkspace.shared.openApplication(at: url, configuration: .init())
@@ -287,7 +317,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
                 },
                 retry: { [weak self] in self?.musicProvider?.retry() },
                 onNotchHoverChange: { [weak self] enabled in self?.notchPanel.isEnabled = enabled },
-                onCatalogLookupChange: { [weak self] enabled in self?.artworkStore?.setCatalogLookupEnabled(enabled) }
+                onCatalogLookupChange: { [weak self] enabled in self?.artworkStore?.setCatalogLookupEnabled(enabled) },
+                onIdleVisibilityChange: { [weak self] in self?.updateStatusVisibility() }
             ))
             let window = NSWindow(contentViewController: controller)
             window.title = "TuneBar Settings"
@@ -296,7 +327,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             window.center()
             settingsWindow = window
         }
-        NSApp.activate()
+        if !NSApp.isActive { NSApp.activate() }
         settingsWindow?.makeKeyAndOrderFront(nil)
     }
 
@@ -307,6 +338,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     private func observeDisplayContext() {
         observe(NSWorkspace.accessibilityDisplayOptionsDidChangeNotification) { app in
             app.updateStatusPlayback(app.store?.state.snapshot?.playback)
+            app.statusSelection.updateHighlight()
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+                app.statusDisc.stopArtworkTransition()
+            }
         }
         observe(NSWorkspace.didActivateApplicationNotification) { app in
             if NSWorkspace.shared.frontmostApplication?.bundleIdentifier != Bundle.main.bundleIdentifier {
@@ -398,7 +433,7 @@ private final class StatusSelectionView: NSView {
         updateHighlight()
     }
 
-    private func updateHighlight() {
+    func updateHighlight() {
         guard let layer else { return }
         let opacity: Float = panelOpen ? 1 : hovered ? 0.72 : 0
         let scale = CATransform3DMakeScale(panelOpen || hovered ? 1 : 0.8, 1, 1)

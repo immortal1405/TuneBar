@@ -8,9 +8,12 @@ struct SettingsView: View {
     let retry: () -> Void
     let onNotchHoverChange: (Bool) -> Void
     let onCatalogLookupChange: (Bool) -> Void
+    let onIdleVisibilityChange: () -> Void
     @State private var selection = "closed"
-    @AppStorage(PlayerPreferences.notchHoverKey) private var notchHoverEnabled = true
-    @AppStorage(CatalogArtwork.preferenceKey) private var catalogLookupEnabled = false
+    @AppStorage(PlayerPreference.notchHover.rawValue) private var notchHoverEnabled = PlayerPreference.notchHover.defaultValue
+    @AppStorage(PlayerPreference.catalogArtwork.rawValue) private var catalogLookupEnabled = PlayerPreference.catalogArtwork.defaultValue
+    @AppStorage(PlayerPreference.hideWhenIdle.rawValue) private var hideWhenIdle = PlayerPreference.hideWhenIdle.defaultValue
+    @AppStorage(PlayerPreference.totalDuration.rawValue) private var showsTotalDuration = PlayerPreference.totalDuration.defaultValue
 
     var body: some View {
         Form {
@@ -18,6 +21,13 @@ struct SettingsView: View {
                 .onChange(of: notchHoverEnabled) { _, enabled in onNotchHoverChange(enabled) }
             if scenarios.isEmpty {
                 LaunchAtLoginSetting()
+                Toggle("Hide menu-bar icon when idle", isOn: $hideWhenIdle)
+                    .onChange(of: hideWhenIdle) { _, _ in onIdleVisibilityChange() }
+                Text("With the icon hidden, open TuneBar again from Spotlight to show Settings.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Toggle("Show total duration", isOn: $showsTotalDuration)
                 Toggle("Look up missing album covers", isOn: $catalogLookupEnabled)
                     .onChange(of: catalogLookupEnabled) { _, enabled in onCatalogLookupChange(enabled) }
                 Text("When Music supplies no cover, look up the song, artist, and album in Apple’s catalog or MusicBrainz and Cover Art Archive.")
@@ -28,6 +38,9 @@ struct SettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 if let action = store.state.musicAction {
                     Button(action, action: retry)
+                }
+                if hideWhenIdle {
+                    Button("Quit TuneBar") { NSApp.terminate(nil) }
                 }
             } else {
                 Picker("Playback preview", selection: $selection) {
@@ -43,7 +56,7 @@ struct SettingsView: View {
             }
         }
         .padding(20)
-        .frame(width: 350, height: scenarios.isEmpty ? 290 : 145)
+        .frame(width: 370, height: scenarios.isEmpty ? 365 : 145)
     }
 }
 
@@ -57,7 +70,6 @@ private struct LaunchAtLoginSetting: View {
 
     var body: some View {
         Toggle("Launch at login", isOn: Binding(get: { isRegistered }, set: setRegistered))
-            .disabled(status == .notFound)
             .onAppear(perform: refreshStatus)
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 refreshStatus()
@@ -82,8 +94,6 @@ private struct LaunchAtLoginSetting: View {
         switch status {
         case .requiresApproval:
             return "Allow TuneBar in System Settings before it can open at login."
-        case .notFound:
-            return "macOS couldn’t find TuneBar’s login item."
         default:
             return nil
         }
@@ -97,7 +107,7 @@ private struct LaunchAtLoginSetting: View {
 
     private func setRegistered(_ registered: Bool) {
         refreshStatus()
-        guard status != .notFound, isRegistered != registered else { return }
+        guard isRegistered != registered else { return }
         let service = SMAppService.mainApp
         defer { status = service.status }
         errorMessage = nil

@@ -26,7 +26,7 @@ final class ArtworkStore {
     private var album: String?
     private var title: String?
     private var displayingCatalogCover = false
-    private var allowsCatalog = UserDefaults.standard.bool(forKey: CatalogArtwork.preferenceKey)
+    private var allowsCatalog = PlayerPreference.catalogArtwork.value()
 
     init(provider: MusicMediaProvider) {
         self.provider = provider

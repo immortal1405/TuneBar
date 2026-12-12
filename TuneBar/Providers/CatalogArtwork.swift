@@ -1,7 +1,6 @@
 import Foundation
 
 actor CatalogArtwork {
-    static let preferenceKey = "lookupMissingAlbumCovers"
     private var nextSearch = ContinuousClock.now
     private let session: URLSession
 

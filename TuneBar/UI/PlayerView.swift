@@ -12,7 +12,8 @@ struct PlayerView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @GestureState private var seekDrag: SeekDrag?
     @State private var seekHovered = false
-    @AppStorage("playerShowsTotalDuration") private var showsTotalDuration = false
+    @FocusState private var seekFocused: Bool
+    @AppStorage(PlayerPreference.totalDuration.rawValue) private var showsTotalDuration = PlayerPreference.totalDuration.defaultValue
 
     private var artworkIdentity: ObjectIdentifier? {
         artworkStore?.current.map { ObjectIdentifier($0.image) }
@@ -132,11 +133,8 @@ struct PlayerView: View {
             VStack(alignment: .leading, spacing: isNotch ? 6 : 11) {
                 header(track)
 
-                if track.playback == .playing {
-                    TimelineView(.periodic(from: .now, by: reduceMotion ? 1 : 0.12)) { _ in
-                        timeline(track, at: .now)
-                    }
-                } else {
+                TimelineView(.animation(minimumInterval: reduceMotion ? 1 : 0.12,
+                                        paused: track.playback != .playing)) { _ in
                     timeline(track, at: .now)
                 }
 
@@ -245,9 +243,14 @@ struct PlayerView: View {
                     .frame(height: isNotch ? 12 : 16)
                     .accessibilityLabel("Loading playback")
             } else if let elapsed, let duration = track.durationSeconds {
-                let progress = min(1, max(0, elapsed / duration))
-                progressBar(progress, duration: duration, track: track)
-                    .id(track.identity)
+                if track.canSeek {
+                    progressBar(elapsed: elapsed, duration: duration, track: track)
+                        .id(track.identity)
+                } else {
+                    timelineRail(highlighted: false)
+                        .frame(height: isNotch ? 12 : 16)
+                        .accessibilityHidden(true)
+                }
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.20), value: loading)
@@ -261,12 +264,13 @@ struct PlayerView: View {
             .frame(height: highlighted ? 6 : 5)
     }
 
-    private func progressBar(_ progress: Double, duration: Double, track: MediaSnapshot) -> some View {
-        GeometryReader { geometry in
+    private func progressBar(elapsed: Double, duration: Double, track: MediaSnapshot) -> some View {
+        let progress = min(1, max(0, elapsed / duration))
+        return GeometryReader { geometry in
             let accent = PlayerArtworkPalette(tint: artworkStore?.tint).accent
             let width = geometry.size.width
             let seekPreview = seekPreview(for: track)
-            let thumb = seekHovered || seekPreview != nil
+            let thumb = seekHovered || seekFocused || seekPreview != nil
             let railHeight: CGFloat = thumb ? 6 : 5
             let thumbSize: CGFloat = 9
             ZStack(alignment: .leading) {
@@ -314,13 +318,31 @@ struct PlayerView: View {
             }
         }
         .frame(height: isNotch ? 12 : 16)
+        .focusable()
+        .focused($seekFocused)
+        .onKeyPress(.leftArrow) {
+            adjustSeek(by: -5, from: elapsed, duration: duration, track: track)
+            return .handled
+        }
+        .onKeyPress(.rightArrow) {
+            adjustSeek(by: 5, from: elapsed, duration: duration, track: track)
+            return .handled
+        }
         .accessibilityLabel("Playback position")
         .accessibilityValue(Text(progress, format: .percent.precision(.fractionLength(0))))
         .accessibilityAdjustableAction { direction in
-            guard track.canSeek else { return }
-            let target = duration * progress + (direction == .increment ? 5 : -5)
-            Task { await store.send(.seek(seconds: max(0, min(duration, target))), expectedTrack: track.identity) }
+            switch direction {
+            case .increment: adjustSeek(by: 5, from: elapsed, duration: duration, track: track)
+            case .decrement: adjustSeek(by: -5, from: elapsed, duration: duration, track: track)
+            @unknown default: break
+            }
         }
+    }
+
+    private func adjustSeek(by seconds: Double, from position: Double, duration: Double, track: MediaSnapshot) {
+        guard isPresented() else { return }
+        let target = max(0, min(duration, position + seconds))
+        Task { await store.send(.seek(seconds: target), expectedTrack: track.identity) }
     }
 
     private struct SeekDrag {
