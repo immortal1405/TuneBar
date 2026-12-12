@@ -9,6 +9,7 @@ struct SettingsView: View {
     let onNotchHoverChange: (Bool) -> Void
     let onCatalogLookupChange: (Bool) -> Void
     let onIdleVisibilityChange: () -> Void
+    var lastFM: LastFMModel?
     @State private var selection = "closed"
     @AppStorage(PlayerPreference.notchHover.rawValue) private var notchHoverEnabled = PlayerPreference.notchHover.defaultValue
     @AppStorage(PlayerPreference.catalogArtwork.rawValue) private var catalogLookupEnabled = PlayerPreference.catalogArtwork.defaultValue
@@ -16,6 +17,19 @@ struct SettingsView: View {
     @AppStorage(PlayerPreference.totalDuration.rawValue) private var showsTotalDuration = PlayerPreference.totalDuration.defaultValue
 
     var body: some View {
+        if let lastFM {
+            TabView {
+                general.tabItem { Label("General", systemImage: "gearshape") }
+                LastFMSettingsView(model: lastFM)
+                    .tabItem { Label("Last.fm", systemImage: "music.note.list") }
+            }
+            .frame(width: 450, height: 465)
+        } else {
+            general.frame(width: 370, height: scenarios.isEmpty ? 365 : 145)
+        }
+    }
+
+    private var general: some View {
         Form {
             Toggle("Show player on notch hover", isOn: $notchHoverEnabled)
                 .onChange(of: notchHoverEnabled) { _, enabled in onNotchHoverChange(enabled) }
@@ -56,7 +70,6 @@ struct SettingsView: View {
             }
         }
         .padding(20)
-        .frame(width: 370, height: scenarios.isEmpty ? 365 : 145)
     }
 }
 

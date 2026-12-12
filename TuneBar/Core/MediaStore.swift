@@ -17,6 +17,7 @@ final class MediaStore {
     var onTrackChange: ((TrackIdentity?) -> Void)?
     var onPlaybackChange: ((PlaybackState?) -> Void)?
     var onIdleChange: (() -> Void)?
+    var onListeningEvent: ((ListeningEvent) -> Void)?
 
     init(provider: any MediaProvider, initial: ProviderState) {
         self.provider = provider
@@ -29,6 +30,7 @@ final class MediaStore {
                 let wasIdle = self.state.isIdle
                 if self.state != state { self.commandError = nil }
                 self.state = state
+                self.onListeningEvent?(.snapshot(state))
                 let track = state.snapshot?.identity
                 if track != previousTrack { self.onTrackChange?(track) }
                 let playback = state.snapshot?.playback
@@ -51,6 +53,12 @@ final class MediaStore {
         pendingAction = (identity, command)
         commandError = nil
         actionFeedback = nil
+        switch command {
+        case .seek, .next, .previous, .play, .pause:
+            onListeningEvent?(.discontinuity)
+        default:
+            break
+        }
         if case .play = command, state.snapshot?.playback != .playing {
             clearPlaybackStart()
             startingPlayback = identity

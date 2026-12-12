@@ -1,6 +1,6 @@
 # TuneBar
 
-TuneBar is a planned native macOS menu bar controller for Apple's Music app. The design includes a circular album-art status item, a click-to-open player, and a compact interactive player beneath the display notch. Music.app handles playback and audio output. Optional Last.fm scrobbling follows the core player.
+TuneBar is a native macOS menu bar controller for Apple's Music app. It includes a circular album-art status item, a click-to-open player, and a compact interactive player beneath the display notch. Music.app handles playback and audio output.
 
 ## Project status
 
@@ -16,6 +16,10 @@ xcodebuild -project TuneBar.xcodeproj -scheme TuneBar -destination 'platform=mac
 The Debug build appears at `DerivedData/Build/Products/Debug/TuneBar.app`.
 
 For development, launch the app with `--preview` to use synthetic data. Its **Settings** window lets you switch between preview states.
+
+## Optional Last.fm scrobbling
+
+Open **Settings → Last.fm** and enter your own API key and shared secret. Choose **Connect to Last.fm**, approve TuneBar in your browser, then return to Settings and choose **I’ve Authorized TuneBar**. Turn on **Enable scrobbling** when you’re ready to share listening activity. TuneBar keeps credentials in Keychain and keeps unsent plays in a local queue for the connected account. [Create a Last.fm API account](https://www.last.fm/api/account/create)
 
 ## Build a local package
 

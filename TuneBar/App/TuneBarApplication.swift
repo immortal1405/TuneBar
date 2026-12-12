@@ -30,6 +30,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     private var musicProvider: MusicMediaProvider?
     private var store: MediaStore?
     private var artworkStore: ArtworkStore?
+    private var lastFM: LastFMModel?
     private var scenarios: [MockScenario] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -40,6 +41,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             let provider = MusicMediaProvider()
             musicProvider = provider
             store = MediaStore(provider: provider, initial: .closed)
+            let lastFM = LastFMModel()
+            self.lastFM = lastFM
+            store?.onListeningEvent = { [weak lastFM] event in lastFM?.receive(event) }
             let artwork = ArtworkStore(provider: provider)
             artwork.onChange = { [weak self] image in self?.updateStatusImage(image) }
             artworkStore = artwork
@@ -318,7 +322,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
                 retry: { [weak self] in self?.musicProvider?.retry() },
                 onNotchHoverChange: { [weak self] enabled in self?.notchPanel.isEnabled = enabled },
                 onCatalogLookupChange: { [weak self] enabled in self?.artworkStore?.setCatalogLookupEnabled(enabled) },
-                onIdleVisibilityChange: { [weak self] in self?.updateStatusVisibility() }
+                onIdleVisibilityChange: { [weak self] in self?.updateStatusVisibility() },
+                lastFM: lastFM
             ))
             let window = NSWindow(contentViewController: controller)
             window.title = "TuneBar Settings"
@@ -350,15 +355,19 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         observe(NSWorkspace.activeSpaceDidChangeNotification) { $0.dismissPlayersForContextChange() }
         observe(NSWorkspace.screensDidSleepNotification) { app in
+            app.lastFM?.receive(.discontinuity)
             app.notchPanel.setDisplaysAwake(false)
             app.dismissPlayersForContextChange()
         }
         observe(NSWorkspace.screensDidWakeNotification) { $0.notchPanel.setDisplaysAwake(true) }
         observe(NSWorkspace.sessionDidResignActiveNotification) { app in
+            app.lastFM?.receive(.discontinuity)
             app.notchPanel.setSessionAvailable(false)
             app.dismissPlayersForContextChange()
         }
         observe(NSWorkspace.sessionDidBecomeActiveNotification) { $0.notchPanel.setSessionAvailable(true) }
+        observe(NSWorkspace.willSleepNotification) { $0.lastFM?.receive(.discontinuity) }
+        observe(NSWorkspace.didWakeNotification) { $0.lastFM?.receive(.discontinuity) }
     }
 
     private func observe(_ name: NSNotification.Name, _ action: @escaping @MainActor @Sendable (AppDelegate) -> Void) {
