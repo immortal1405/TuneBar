@@ -211,8 +211,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             activationPoint = nil
         }
-        let icon = statusDisc.isHidden && waveform.isHidden ? nil : statusDisc
-        clickPanel.show(under: button, aligningTo: icon, activationPoint: activationPoint,
+        clickPanel.show(under: button, aligningTo: statusDisc, activationPoint: activationPoint,
+                        size: PlayerPlacement.clickSize(for: store.state),
                         content: clickContent(store: store))
     }
 
@@ -237,6 +237,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             store: store,
             isPreview: previewProvider != nil,
             retry: { [weak self] in self?.musicProvider?.retry() },
+            openMusic: { [weak self] in self?.openMusic() },
             artworkStore: artworkStore,
             isNotch: isNotch,
             openOutputMenu: showsOutputMenu ? { [weak self] in self?.toggleOutputPicker() } : nil,
@@ -244,7 +245,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             isPresented: { [weak self] in
                 guard let self else { return false }
                 return isNotch ? self.notchPanel.isVisible : self.clickPanel.isVisible
-            }
+            },
+            onSizeChange: isNotch ? nil : { [weak self] size in self?.clickPanel.setPlayerSize(size) }
         )
     }
 

@@ -5,9 +5,15 @@ import SwiftUI
 
 enum PlayerPlacement {
     static let clickSize = CGSize(width: 428, height: 218)
+    static let standbySize = CGSize(width: 326, height: 88)
+    static let recoverySize = CGSize(width: 326, height: 124)
 
-    static func resizing(_ panel: CGRect, toHeight height: CGFloat) -> CGRect {
-        CGRect(x: panel.minX, y: panel.maxY - height, width: panel.width, height: height)
+    static func clickSize(for state: ProviderState) -> CGSize {
+        switch state {
+        case .ready: clickSize
+        case .closed, .connecting, .noTrack: standbySize
+        case .consentRequired, .permissionRequired, .unavailable: recoverySize
+        }
     }
 
     static func iconLeadingX(for iconFrame: CGRect, in buttonFrame: CGRect, activationPoint: CGPoint?) -> CGFloat {
@@ -39,7 +45,11 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
     private var window: Window?
     private var closeTask: Task<Void, Never>?
     private let presentation = ClickPresentation()
+    private var playerSize = PlayerPlacement.clickSize
+    private var outputPickerVisible = false
+    private var attachment: (leadingX: CGFloat, menuBarBottom: CGFloat, screen: NSScreen, usesPointerFallback: Bool)?
     private weak var anchor: NSStatusBarButton?
+    private weak var icon: NSView?
     private var mouseMonitor: Any?
     private var localMonitor: Any?
     private let logger = Logger(subsystem: "local.tunebar.app", category: "ClickPlayer")
@@ -66,20 +76,18 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
 
     func show<Content: View>(
         under button: NSStatusBarButton, aligningTo icon: NSView? = nil,
-        activationPoint: CGPoint? = nil, content: @autoclosure () -> Content
+        activationPoint: CGPoint? = nil, size: CGSize = PlayerPlacement.clickSize,
+        content: @autoclosure () -> Content
     ) {
         guard !isVisible, let buttonWindow = button.window else { return }
         button.layoutSubtreeIfNeeded()
         let anchorFrame = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
-        let iconFrame = icon.map { buttonWindow.convertToScreen($0.convert($0.bounds, to: nil)) }
-            ?? CGRect(x: anchorFrame.midX - (button.image?.size.width ?? 0) / 2,
-                      y: anchorFrame.minY, width: button.image?.size.width ?? 0, height: anchorFrame.height)
+        let iconFrame = statusIconFrame(icon, in: button, anchorFrame: anchorFrame, window: buttonWindow)
         let clickedScreen = activationPoint.flatMap { point in NSScreen.screens.first { $0.frame.contains(point) } }
         guard let screen = clickedScreen ?? buttonWindow.screen else { return }
         let anchorX = PlayerPlacement.iconLeadingX(
             for: iconFrame, in: anchorFrame, activationPoint: activationPoint
         )
-        let size = PlayerPlacement.clickSize
         let menuBarBottom = screen.frame.maxY - max(screen.safeAreaInsets.top, NSStatusBar.system.thickness)
         let frame = PlayerPlacement.click(
             leadingX: anchorX, size: size, visibleFrame: screen.visibleFrame, menuBarBottom: menuBarBottom
@@ -91,6 +99,10 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
         window.delegate = self
         window.ignoresMouseEvents = false
         anchor = button
+        self.icon = icon
+        attachment = (anchorX, menuBarBottom, screen, anchorX != iconFrame.minX)
+        playerSize = size
+        outputPickerVisible = false
         window.setFrame(frame, display: false)
         window.makeKeyAndOrderFront(nil)
         presentation.isOpen = true
@@ -108,6 +120,8 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
         mouseMonitor = nil
         localMonitor = nil
         anchor = nil
+        icon = nil
+        attachment = nil
         window.delegate = nil
         window.ignoresMouseEvents = true
         presentation.isOpen = false
@@ -130,10 +144,34 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
         dismissForExternalClick(at: NSEvent.mouseLocation)
     }
 
+    func setPlayerSize(_ size: CGSize) {
+        guard size != playerSize else { return }
+        playerSize = size
+        resizeForContent()
+    }
+
     func setOutputPickerVisible(_ visible: Bool) {
-        guard isVisible, let window else { return }
-        let extra = visible ? OutputPickerView.height + OutputPickerView.spacing : 0
-        let frame = PlayerPlacement.resizing(window.frame, toHeight: PlayerPlacement.clickSize.height + extra)
+        guard outputPickerVisible != visible else { return }
+        outputPickerVisible = visible
+        resizeForContent()
+    }
+
+    private func resizeForContent() {
+        guard isVisible, let window, let attachment else { return }
+        let extra = outputPickerVisible && playerSize == PlayerPlacement.clickSize
+            ? OutputPickerView.height + OutputPickerView.spacing : 0
+        let size = CGSize(width: playerSize.width, height: playerSize.height + extra)
+        let leadingX: CGFloat
+        if !attachment.usesPointerFallback, let anchor, let buttonWindow = anchor.window,
+           buttonWindow.screen?.frame == attachment.screen.frame {
+            anchor.layoutSubtreeIfNeeded()
+            let anchorFrame = buttonWindow.convertToScreen(anchor.convert(anchor.bounds, to: nil))
+            leadingX = statusIconFrame(icon, in: anchor, anchorFrame: anchorFrame, window: buttonWindow).minX
+        } else {
+            leadingX = attachment.leadingX
+        }
+        let frame = PlayerPlacement.click(leadingX: leadingX, size: size,
+                                          visibleFrame: attachment.screen.visibleFrame, menuBarBottom: attachment.menuBarBottom)
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             window.setFrame(frame, display: true)
         } else {
@@ -143,6 +181,13 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
                 window.animator().setFrame(frame, display: true)
             }
         }
+    }
+
+    private func statusIconFrame(_ icon: NSView?, in button: NSStatusBarButton, anchorFrame: CGRect,
+                                 window: NSWindow) -> CGRect {
+        if let icon, !icon.isHidden { return window.convertToScreen(icon.convert(icon.bounds, to: nil)) }
+        let width = button.image?.size.width ?? 0
+        return CGRect(x: anchorFrame.midX - width / 2, y: anchorFrame.minY, width: width, height: anchorFrame.height)
     }
 
     private func installMonitors() {

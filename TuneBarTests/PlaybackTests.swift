@@ -170,9 +170,57 @@ struct PlaybackTests {
             defer { store.stopObserving() }
             let renderer = ImageRenderer(content: PlayerView(store: store))
             let image = try #require(renderer.nsImage)
-            #expect(image.size.width == PlayerPlacement.clickSize.width, Comment(rawValue: preview.id))
-            #expect(image.size.height > 60, Comment(rawValue: preview.id))
+            #expect(image.size == PlayerPlacement.clickSize(for: preview.state), Comment(rawValue: preview.id))
         }
+    }
+
+    @Test @MainActor
+    func standbyAndRecoveryCardsFitWithTheirActions() throws {
+        for state in [ProviderState.closed, .noTrack, .connecting, .consentRequired, .permissionRequired] {
+            let provider = MockMediaProvider(scenarios: [], initial: state)
+            let store = MediaStore(provider: provider, initial: state)
+            defer { store.stopObserving() }
+            let view = PlayerView(store: store, isPreview: false, retry: {}, openMusic: {})
+            let image = try #require(ImageRenderer(content: view).nsImage)
+            let expected: CGSize = state == .permissionRequired || state == .consentRequired
+                ? PlayerPlacement.recoverySize : PlayerPlacement.standbySize
+            #expect(image.size == expected)
+        }
+    }
+
+    @Test @MainActor
+    func clickPanelResizesTheSameWindowAsPlaybackComesAndGoes() async throws {
+        let provider = MockMediaProvider(scenarios: try fixtures())
+        let store = MediaStore(provider: provider, initial: .closed)
+        let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let panel = ClickPlayerPanel()
+        defer {
+            panel.dismiss()
+            NSStatusBar.system.removeStatusItem(status)
+            store.stopObserving()
+        }
+        let button = try #require(status.button)
+        let previousWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
+        let content = PlayerView(store: store, onSizeChange: { [weak panel] size in panel?.setPlayerSize(size) })
+        panel.show(under: button, size: PlayerPlacement.standbySize, content: content)
+        let window = try #require(NSApp.windows.first { !previousWindows.contains(ObjectIdentifier($0)) && $0.isVisible })
+        let top = window.frame.maxY
+        #expect(window.frame.size == PlayerPlacement.standbySize)
+
+        await provider.select("playing")
+        for _ in 0..<50 where window.frame.size != PlayerPlacement.clickSize {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(store.state.snapshot != nil)
+        #expect(window.frame.size == PlayerPlacement.clickSize)
+        #expect(window.frame.maxY == top)
+
+        await provider.select("closed")
+        for _ in 0..<50 where window.frame.size != PlayerPlacement.standbySize {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(window.frame.size == PlayerPlacement.standbySize)
+        #expect(window.frame.maxY == top && panel.isVisible)
     }
 
     @Test @MainActor

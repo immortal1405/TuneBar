@@ -8,11 +8,13 @@ struct PlayerView: View {
     let store: MediaStore
     var isPreview = true
     var retry: (() -> Void)?
+    var openMusic: (() -> Void)?
     var artworkStore: ArtworkStore?
     var isNotch = false
     var openOutputMenu: (() -> Void)?
     var outputPicker: OutputPickerState?
     var isPresented: () -> Bool = { true }
+    var onSizeChange: ((CGSize) -> Void)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.playerAnimationsActive) private var animationsActive
     @GestureState private var seekDrag: SeekDrag?
@@ -25,12 +27,13 @@ struct PlayerView: View {
     }
 
     var body: some View {
-        let size = isNotch ? NotchPlacement.panelSize : PlayerPlacement.clickSize
+        let size = isNotch ? NotchPlacement.panelSize : PlayerPlacement.clickSize(for: store.state)
         Group {
             if let track = store.state.snapshot {
                 trackView(track)
             } else {
-                idleView
+                MusicStatusCard(state: store.state, openMusic: isPreview || isNotch ? nil : openMusic,
+                                retry: isPreview || isNotch ? nil : retry)
             }
         }
         .padding(isNotch ? 12 : 16)
@@ -38,7 +41,7 @@ struct PlayerView: View {
         .foregroundStyle(.white)
         .background {
             if !isNotch {
-                background
+                if store.state.snapshot != nil { background } else { MusicStatusCard.background }
             }
         }
         .overlay(alignment: .bottomTrailing) {
@@ -56,6 +59,7 @@ struct PlayerView: View {
                     }
             }
         }
+        .onChange(of: size, initial: true) { _, size in onSizeChange?(size) }
     }
 
     private var background: some View {
@@ -87,26 +91,6 @@ struct PlayerView: View {
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.4), value: tint)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.4), value: colors)
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: artworkIdentity)
-    }
-
-    private var idleView: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "music.note")
-                .font(.title2)
-                .foregroundStyle(.white.opacity(0.66))
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 8) {
-                Text(store.state.musicStatus)
-                    .font(.callout)
-                    .fixedSize(horizontal: false, vertical: true)
-                if !isPreview, let label = store.state.musicAction, let retry {
-                    Button(label, action: retry)
-                        .buttonStyle(.plain)
-                        .fontWeight(.semibold)
-                }
-            }
-        }
-        .padding(.horizontal, 6)
     }
 
     private func trackView(_ track: MediaSnapshot) -> some View {

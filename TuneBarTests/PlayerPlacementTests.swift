@@ -51,14 +51,20 @@ struct PlayerPlacementTests {
     }
 
     @Test @MainActor
-    func expandingThePlayerForAudioOutputKeepsTheStatusAnchor() {
-        let panel = CGRect(x: 1200, y: 938, width: 356, height: 136)
-        let height = panel.height + OutputPickerView.height + OutputPickerView.spacing
-        let expanded = PlayerPlacement.resizing(panel, toHeight: height)
-        #expect(expanded.minX == panel.minX)
-        #expect(expanded.maxY == panel.maxY)
-        #expect(expanded.height == height)
-        #expect(PlayerPlacement.resizing(expanded, toHeight: panel.height) == panel)
+    func resizingForPlaybackAndAudioOutputKeepsTheStatusAnchor() {
+        let display = CGRect(x: 0, y: 0, width: 1_800, height: 1_100)
+        let top: CGFloat = 1_074
+        let compact = PlayerPlacement.click(leadingX: 1_200, size: PlayerPlacement.standbySize,
+                                            visibleFrame: display, menuBarBottom: top)
+        let player = PlayerPlacement.click(leadingX: 1_200, size: PlayerPlacement.clickSize,
+                                           visibleFrame: display, menuBarBottom: top)
+        let outputSize = CGSize(width: player.width, height: player.height + OutputPickerView.height + OutputPickerView.spacing)
+        let expanded = PlayerPlacement.click(leadingX: 1_200, size: outputSize, visibleFrame: display, menuBarBottom: top)
+
+        #expect(compact.minX == player.minX && expanded.minX == player.minX)
+        #expect(compact.maxY == top && player.maxY == top && expanded.maxY == top)
+        #expect(expanded.size == outputSize)
+        #expect(compact.height < player.height)
     }
 
     @Test @MainActor
