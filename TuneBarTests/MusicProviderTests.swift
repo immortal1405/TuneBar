@@ -300,6 +300,62 @@ struct MusicProviderTests {
         #expect(await events.artworkReads == 7)
     }
 
+    @Test @MainActor
+    func repeatedTrackChangesRecoverWithoutLongBackoff() async throws {
+        let events = ControlledMusicEvents()
+        let provider = MusicMediaProvider(events: events)
+        defer { provider.stopMonitoring() }
+        var updates = provider.updates().makeAsyncIterator()
+        provider.setProcess(MusicProcess(pid: 112, launchedAt: nil))
+        let track = try #require(await nextTrack(from: &updates))
+        await events.simulateTrackChanges(3)
+        let start = ContinuousClock.now
+        provider.setExpanded(true)
+        let recovered = try #require(await updates.next()?.snapshot)
+        #expect(recovered.identity == track.identity)
+        #expect(start.duration(to: .now) < .seconds(1))
+        #expect(await events.readCount >= 5)
+    }
+
+    @Test @MainActor
+    func lightweightPollRestoresLateDurationAndSeeking() async throws {
+        let events = ControlledMusicEvents(duration: nil)
+        let provider = MusicMediaProvider(events: events)
+        defer { provider.stopMonitoring() }
+        var updates = provider.updates().makeAsyncIterator()
+        provider.setProcess(MusicProcess(pid: 113, launchedAt: nil))
+        let initial = try #require(await nextTrack(from: &updates))
+        #expect(!initial.canSeek)
+        await events.setDuration(180)
+        let updated = try #require(await nextTrack(from: &updates))
+        #expect(updated.durationSeconds == 180)
+        #expect(updated.canSeek)
+    }
+
+    @Test @MainActor
+    func lateFavoriteConfirmationRefreshesOptionsAfterPause() async throws {
+        let events = ControlledMusicEvents()
+        let provider = MusicMediaProvider(events: events)
+        defer { provider.stopMonitoring() }
+        var updates = provider.updates().makeAsyncIterator()
+        var held = events.heldConfirmations.makeAsyncIterator()
+        provider.setProcess(MusicProcess(pid: 114, launchedAt: nil))
+        let track = try #require(await nextTrack(from: &updates))
+        await events.holdNextConfirmation()
+        let favorite = Task { try await provider.send(.setFavorite(true), expectedTrack: track.identity) }
+        #expect(await held.next() == .favorite)
+        try await provider.send(.pause, expectedTrack: track.identity)
+        await events.releaseConfirmation()
+        try await favorite.value
+        for _ in 0..<50 {
+            if await provider.currentSnapshot()?.options.favorite == true { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let result = try #require(await provider.currentSnapshot())
+        #expect(result.options.favorite == true)
+        #expect(result.playback == .paused)
+    }
+
     private func nextTrack(from updates: inout AsyncStream<ProviderState>.Iterator) async -> MediaSnapshot? {
         while let state = await updates.next() {
             if let snapshot = state.snapshot { return snapshot }
@@ -332,7 +388,11 @@ private actor ControlledMusicEvents: MusicEvents {
     private var pendingWrite: CheckedContinuation<Void, Never>?
     private var playback: PlaybackState
     private let seekReadDelay: Int?
-    private let duration: Double?
+    private var duration: Double?
+    private var favorite = false
+    private var changesRemaining = 0
+    func simulateTrackChanges(_ count: Int) { changesRemaining = count }
+    func setDuration(_ seconds: Double) { duration = seconds }
     private var seekReadbacks = 0
     private var seekTarget: Double?
     private var position = 10.0
@@ -373,6 +433,10 @@ private actor ControlledMusicEvents: MusicEvents {
         if holdFirstRead && readCount == 1 {
             await withCheckedContinuation { pendingRead = $0 }
         }
+        if changesRemaining > 0 {
+            changesRemaining -= 1
+            throw MusicEventError.trackChanged
+        }
         if let readError { throw readError }
         if nextTransition == 0 {
             nextTransition = 1
@@ -393,7 +457,8 @@ private actor ControlledMusicEvents: MusicEvents {
             identity: TrackIdentity(sessionGeneration: session.generation, itemKey: "pid:\(session.process.pid)\(nextTransition == 2 ? ":next" : "")"),
             title: "Example", artist: nil, album: nil, durationSeconds: duration,
             positionSeconds: position, sampledAt: .now, playback: playback,
-            capabilities: MediaCapabilities(canPlay: true, canPause: true, canNext: true, canPrevious: true, canSeek: true)
+            capabilities: MediaCapabilities(canPlay: true, canPause: true, canNext: true, canPrevious: true, canSeek: true),
+            options: MusicOptions(favorite: favorite)
         )
         if holdsNextSnapshot {
             holdsNextSnapshot = false
@@ -429,6 +494,7 @@ private actor ControlledMusicEvents: MusicEvents {
         if case .selectOutput(let output) = command, appliesOutput {
             selectedOutput = MusicOutput(id: output.id, name: output.name, selected: true)
         }
+        if case .setFavorite(let value) = command { favorite = value }
         if case .next = command { nextTransition = 0 }
         if case .seek(let seconds) = command {
             seekCount += 1

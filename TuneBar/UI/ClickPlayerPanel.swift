@@ -36,6 +36,16 @@ enum PlayerPlacement {
     }
 }
 
+extension NSPanel {
+    @MainActor
+    func configurePlayerOverlay() {
+        level = .popUpMenu
+        animationBehavior = .none
+        hidesOnDeactivate = false
+        collectionBehavior = [.canJoinAllSpaces, .transient, .fullScreenAuxiliary, .canJoinAllApplications]
+    }
+}
+
 @MainActor
 final class ClickPlayerPanel: NSObject, NSWindowDelegate {
     private final class Window: NSPanel {
@@ -67,9 +77,7 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = true
-        window.level = .popUpMenu
-        window.animationBehavior = .none
-        window.collectionBehavior = [.moveToActiveSpace, .transient, .fullScreenNone, .canJoinAllApplications]
+        window.configurePlayerOverlay()
         window.isReleasedWhenClosed = false
         self.window = window
     }

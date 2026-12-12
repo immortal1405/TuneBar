@@ -47,6 +47,7 @@ struct DesktopPanelTests {
         let content = PlayerView(store: store, onSizeChange: { [weak panel] size in panel?.setPlayerSize(size) })
         panel.show(under: button, size: PlayerPlacement.standbySize, content: content)
         let window = try #require(NSApp.windows.first { !previousWindows.contains(ObjectIdentifier($0)) && $0.isVisible })
+        checkOverlay(window)
         let top = window.frame.maxY
         #expect(window.frame.size == PlayerPlacement.standbySize)
 
@@ -79,6 +80,7 @@ struct DesktopPanelTests {
         let left = CGRect(x: screen.minX, y: safeTop, width: screen.width / 2 - 104, height: 38)
         let right = CGRect(x: screen.midX + 104, y: safeTop, width: left.width, height: 38)
         let geometry = try #require(NotchPlacement(screen: screen, visible: visible, topInset: 38, left: left, right: right))
+        let previousWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
         let player = NotchPlayerPanel()
         defer { player.setTrackReady(false) }
         var changes: [Bool] = []
@@ -96,6 +98,8 @@ struct DesktopPanelTests {
         player.movePointer(to: entry, over: geometry, at: sampleTime + .milliseconds(12))
         #expect(changes.isEmpty)
         player.movePointer(to: entry, over: geometry, at: sampleTime + .milliseconds(20))
+        let overlay = try #require(NSApp.windows.first { !previousWindows.contains(ObjectIdentifier($0)) && $0.isVisible })
+        checkOverlay(overlay)
         player.movePointer(to: card, over: geometry, at: sampleTime + .milliseconds(700))
         #expect(changes == [true])
         player.movePointer(to: elsewhere, over: nil, at: sampleTime + .milliseconds(800))
@@ -108,6 +112,14 @@ struct DesktopPanelTests {
         player.movePointer(to: entry, over: geometry, at: sampleTime + .milliseconds(1_235))
         player.setClickPlayerOpen(true)
         #expect(changes == [true, false, true, false])
+    }
+
+    @MainActor
+    private func checkOverlay(_ window: NSWindow) {
+        #expect(window.collectionBehavior.contains([.canJoinAllSpaces, .fullScreenAuxiliary, .canJoinAllApplications]))
+        #expect(!window.collectionBehavior.contains(.fullScreenNone))
+        #expect(!window.hidesOnDeactivate)
+        #expect(window.styleMask.contains(.nonactivatingPanel))
     }
 
     private func fixtures() throws -> [MockScenario] {

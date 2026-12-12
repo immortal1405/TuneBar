@@ -18,8 +18,6 @@ struct NotchPlacement: Equatable {
         guard topInset > 0, let left, let right, !left.isEmpty, !right.isEmpty,
               right.minX > left.maxX else { return nil }
         let safeTop = screen.maxY - topInset
-        // Suppress hover when the menu bar is hidden and its area belongs to the active Space.
-        guard visible.maxY <= safeTop + 2 else { return nil }
         let center = (left.maxX + right.minX) / 2
         self.topInset = topInset
         let notchWidth = right.minX - left.maxX
@@ -177,7 +175,11 @@ final class NotchPlayerPanel {
     }
 
     private static func placement(at pointer: CGPoint) -> NotchPlacement? {
-        NSScreen.screens.first(where: { $0.frame.contains(pointer) }).flatMap { placement(on: $0) }
+        // Avoid querying visibleFrame and auxiliary areas on every mouse move across the desktop.
+        NSScreen.screens.first(where: {
+            let frame = $0.frame
+            return frame.contains(pointer) && pointer.y >= frame.maxY - $0.safeAreaInsets.top
+        }).flatMap { placement(on: $0) }
     }
 
     private static func placement(on screen: NSScreen) -> NotchPlacement? {
@@ -215,9 +217,7 @@ final class NotchPlayerPanel {
         window.isOpaque = false
         window.backgroundColor = .clear
         window.hasShadow = false
-        window.level = .popUpMenu
-        window.animationBehavior = .none
-        window.collectionBehavior = [.moveToActiveSpace, .transient, .fullScreenNone, .canJoinAllApplications]
+        window.configurePlayerOverlay()
         window.isReleasedWhenClosed = false
         // Ordering keeps hover passive. An explicit click can make the panel key for keyboard use.
         window.becomesKeyOnlyIfNeeded = false

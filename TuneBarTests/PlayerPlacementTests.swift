@@ -119,7 +119,7 @@ struct PlayerPlacementTests {
         #expect(placement.windowFrame.minY == placement.panel.minY)
         #expect(placement.panel.maxY - placement.topInset == left.minY)
         #expect(screen.contains(placement.panel))
-        #expect(NotchPlacement(screen: screen, visible: screen, topInset: 37.5, left: left, right: right) == nil)
+        #expect(NotchPlacement(screen: screen, visible: screen, topInset: 37.5, left: left, right: right) == placement)
         #expect(NotchPlacement(screen: screen, visible: visible, topInset: 0, left: nil, right: nil) == nil)
     }
 

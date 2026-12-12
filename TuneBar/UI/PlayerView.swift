@@ -19,7 +19,6 @@ struct PlayerView: View {
     @Environment(\.playerAnimationsActive) private var animationsActive
     @GestureState private var seekDrag: SeekDrag?
     @State private var seekHovered = false
-    @FocusState private var seekFocused: Bool
     @AppStorage(PlayerPreference.totalDuration.rawValue) private var showsTotalDuration = PlayerPreference.totalDuration.defaultValue
 
     private var artworkIdentity: ObjectIdentifier? {
@@ -236,8 +235,20 @@ struct PlayerView: View {
                     .accessibilityLabel("Loading playback")
             } else if let elapsed, let duration = track.durationSeconds {
                 if track.canSeek {
-                    progressBar(elapsed: elapsed, duration: duration, track: track, isSeeking: preview != nil)
-                        .id(track.identity)
+                    SeekControl { focused in
+                        progressBar(elapsed: elapsed, duration: duration, track: track,
+                                    isSeeking: preview != nil, seekFocused: focused)
+                    }
+                    .focusable()
+                    .id(track.identity)
+                    .onKeyPress(.leftArrow) {
+                        adjustSeek(by: -5, from: elapsed, duration: duration, track: track)
+                        return .handled
+                    }
+                    .onKeyPress(.rightArrow) {
+                        adjustSeek(by: 5, from: elapsed, duration: duration, track: track)
+                        return .handled
+                    }
                 } else {
                     timelineRail(highlighted: false)
                         .frame(height: isNotch ? 12 : 16)
@@ -256,7 +267,18 @@ struct PlayerView: View {
             .frame(height: highlighted ? 6 : 5)
     }
 
-    private func progressBar(elapsed: Double, duration: Double, track: MediaSnapshot, isSeeking: Bool) -> some View {
+    // Read the enclosing focusable control’s state without creating a binding on each timeline tick.
+    private struct SeekControl<Content: View>: View {
+        @Environment(\.isFocused) private var focused
+        let content: (Bool) -> Content
+
+        var body: some View {
+            content(focused)
+        }
+    }
+
+    private func progressBar(elapsed: Double, duration: Double, track: MediaSnapshot,
+                             isSeeking: Bool, seekFocused: Bool) -> some View {
         let progress = min(1, max(0, elapsed / duration))
         return GeometryReader { geometry in
             let accent = PlayerArtworkPalette(tint: artworkStore?.tint).accent
@@ -310,16 +332,6 @@ struct PlayerView: View {
             }
         }
         .frame(height: isNotch ? 12 : 16)
-        .focusable()
-        .focused($seekFocused)
-        .onKeyPress(.leftArrow) {
-            adjustSeek(by: -5, from: elapsed, duration: duration, track: track)
-            return .handled
-        }
-        .onKeyPress(.rightArrow) {
-            adjustSeek(by: 5, from: elapsed, duration: duration, track: track)
-            return .handled
-        }
         .accessibilityLabel("Playback position")
         .accessibilityValue(Text(progress, format: .percent.precision(.fractionLength(0))))
         .accessibilityAdjustableAction { direction in

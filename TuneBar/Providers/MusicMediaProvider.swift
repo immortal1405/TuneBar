@@ -329,11 +329,15 @@ final class MusicMediaProvider: MediaProvider {
     }
 
     private func publishReadback(_ sample: MediaSnapshot, detail: MusicSnapshotDetail, revision: UInt64) {
-        guard commandRevision == revision, !commandInFlight else {
-            if state.snapshot?.identity != sample.identity { scheduleRefresh(after: .zero) }
+        let newerSample = state.snapshot.map { $0.sampledAt > sample.sampledAt } ?? false
+        guard commandRevision == revision, !commandInFlight, !newerSample else {
+            // A newer playback-only sample may still contain the old option values.
+            if detail != .playback { lastOptionsRead = nil }
+            if detail != .playback || (!newerSample && state.snapshot?.identity != sample.identity) {
+                scheduleRefresh(after: .zero)
+            }
             return
         }
-        if let current = state.snapshot, current.sampledAt > sample.sampledAt { return }
         publishSample(sample, detail: detail, keepingMetadata: true)
     }
 
@@ -404,6 +408,7 @@ final class MusicMediaProvider: MediaProvider {
                 return
             }
             var retrySoon = false
+            var changingTracks = false
             switch result {
             case .success(let snapshot):
                 self.failures = 0
@@ -419,7 +424,7 @@ final class MusicMediaProvider: MediaProvider {
                             self.lastOptionsRead = snapshot.sampledAt
                         }
                         if self.state.snapshot.map({ $0.sampledAt <= snapshot.sampledAt }) ?? true {
-                            self.publishSample(snapshot, detail: detail, keepingMetadata: !fullRead)
+                            self.publishSample(snapshot, detail: detail, keepingMetadata: false)
                         }
                     } else if !self.commandInFlight {
                         self.publish(.noTrack)
@@ -430,9 +435,10 @@ final class MusicMediaProvider: MediaProvider {
                 if refreshOptions { self.lastOptionsRead = nil }
                 self.emptyReads = 0
                 self.accept(error)
-                retrySoon = (error as? MusicEventError) == .trackChanged && self.failures < 3
+                changingTracks = (error as? MusicEventError) == .trackChanged
             }
             let delay: Duration = if pending && self.failures == 0 { .zero }
+                else if changingTracks { self.failures < 3 ? .milliseconds(45) : .milliseconds(250) }
                 else if retrySoon { .milliseconds(45) }
                 else { self.refreshInterval }
             if !self.commandInFlight { self.scheduleRefresh(after: delay) }
@@ -458,7 +464,7 @@ final class MusicMediaProvider: MediaProvider {
         case .trackChanged:
             // Skip an inconsistent sample without replacing the visible card during a track change.
             failures = min(failures + 1, 4)
-            if failures >= 3 { publish(.unavailable("Music is changing tracks.")) }
+            if failures >= 4 { publish(.unavailable("Music is changing tracks.")) }
         default:
             failures = min(failures + 1, 4)
             publish(.unavailable(error.localizedDescription))
