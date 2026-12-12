@@ -17,6 +17,18 @@ The Debug build appears at `DerivedData/Build/Products/Debug/TuneBar.app`.
 
 For development, launch the app with `--preview` to use synthetic data. Its **Settings** window lets you switch between preview states.
 
+## Build a local package
+
+Run the shared test scheme against an optimized build, then package TuneBar:
+
+```sh
+xcodebuild -project TuneBar.xcodeproj -scheme TuneBar -configuration Release \
+  -destination 'platform=macOS' -derivedDataPath DerivedData ENABLE_TESTABILITY=YES ONLY_ACTIVE_ARCH=YES test
+./scripts/package-local.sh
+```
+
+The script writes `build/TuneBar-local.zip` and its SHA-256 checksum. The archive contains an ad hoc-signed app for Apple Silicon and Intel Macs running macOS 15.4 or later. The ZIP is intended for local use. [Apple’s Developer ID and notarization workflow](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) covers public distribution.
+
 - [Implementation plan](plan.md)
 - [Architecture](architecture.md)
 - [UI specification](ui/README.md)
