@@ -31,7 +31,7 @@ xcodebuild -project TuneBar.xcodeproj -scheme TuneBar -configuration Release \
 ./scripts/package-local.sh
 ```
 
-The script writes `build/TuneBar-local.zip` and its SHA-256 checksum. The archive contains an ad hoc-signed app for Apple Silicon and Intel Macs running macOS 15.4 or later. The ZIP is intended for local use. [Apple’s Developer ID and notarization workflow](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) covers public distribution.
+The script writes `build/TuneBar-local.dmg`, `build/TuneBar-local.zip`, and a SHA-256 checksum for each. Both contain the same ad hoc-signed app for Apple Silicon and Intel Macs running macOS 15.4 or later. Open the DMG and drag TuneBar onto the Applications shortcut to install it. These packages are for local use. [Apple’s Developer ID and notarization workflow](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) covers public distribution.
 
 - [Implementation plan](plan.md)
 - [Architecture](architecture.md)
