@@ -31,6 +31,8 @@ final class MusicMediaProvider: MediaProvider {
 
     func updates() -> AsyncStream<ProviderState> { stream }
 
+    func currentSnapshot() async -> MediaSnapshot? { state.snapshot }
+
     func artwork(for track: TrackIdentity) async throws -> Data? {
         guard let session, state.snapshot?.identity == track else { return nil }
         let result = try await events.artwork(for: track, session: session)
@@ -182,16 +184,9 @@ final class MusicMediaProvider: MediaProvider {
             }
             switch command {
             case .play, .pause, .next, .previous:
-                if let snapshot = try? await events.readAfterCommand(session),
-                   self.session == session {
-                    switch command {
-                    case .play: refreshed = snapshot.identity == expectedTrack && snapshot.playback == .playing
-                    case .pause: refreshed = snapshot.identity == expectedTrack && snapshot.playback == .paused
-                    case .next, .previous: refreshed = snapshot.identity != expectedTrack
-                    default: break
-                    }
-                    if refreshed { publish(.ready(snapshot)) }
-                }
+                refreshed = try await confirmTransport(command, from: snapshot, session: session)
+            case .selectOutput(let output):
+                try await confirmOutput(output, session: session)
             default:
                 break
             }
@@ -206,6 +201,67 @@ final class MusicMediaProvider: MediaProvider {
             }
             throw error
         }
+    }
+
+    private func confirmTransport(_ command: MediaCommand, from previous: MediaSnapshot,
+                                  session: MusicSession) async throws -> Bool {
+        let changesTrack: Bool
+        let delays: [Duration]
+        switch command {
+        case .next, .previous:
+            changesTrack = true
+            delays = [.zero, .milliseconds(65), .milliseconds(125), .milliseconds(300)]
+        case .play:
+            changesTrack = false
+            delays = [.zero, .milliseconds(65), .milliseconds(150), .milliseconds(300), .milliseconds(650), .milliseconds(800)]
+        default:
+            changesTrack = false
+            delays = [.zero, .milliseconds(65), .milliseconds(150), .milliseconds(300)]
+        }
+        var latest: MediaSnapshot?
+        for delay in delays {
+            if delay != .zero { try await Task.sleep(for: delay) }
+            guard self.session == session else { throw MusicEventError.trackChanged }
+            let sample: MediaSnapshot?
+            do {
+                sample = try await events.readAfterCommand(session)
+            } catch MusicEventError.trackChanged {
+                continue
+            }
+            guard self.session == session else { throw MusicEventError.trackChanged }
+            guard let sample else { continue }
+            latest = sample
+            let confirmed: Bool
+            switch command {
+            case .play: confirmed = sample.playback == .playing
+            case .pause: confirmed = sample.playback == .paused || sample.playback == .stopped
+            default:
+                let restarted = if let old = previous.positionSeconds, let new = sample.positionSeconds {
+                    new < 2 && old - new > 0.75
+                } else { false }
+                confirmed = sample.identity != previous.identity || restarted
+                    || (sample.playback == .stopped && previous.playback != .stopped)
+            }
+            if confirmed {
+                publish(.ready(sample))
+                return true
+            }
+        }
+        if let latest { publish(.ready(latest)) }
+        // A skip at the end of a queue can leave the current track unchanged.
+        if changesTrack { return false }
+        throw MusicEventError.playbackUnconfirmed
+    }
+
+    private func confirmOutput(_ output: MusicOutput, session: MusicSession) async throws {
+        for delay in [Duration.zero, .milliseconds(65), .milliseconds(180), .milliseconds(400), .milliseconds(650)] {
+            if delay != .zero { try await Task.sleep(for: delay) }
+            guard self.session == session else { throw MusicEventError.trackChanged }
+            let choices = try await events.outputs(session)
+            guard self.session == session else { throw MusicEventError.trackChanged }
+            if choices.contains(where: { $0.id == output.id && $0.name == output.name && $0.selected }) { return }
+        }
+        throw MusicEventError.outputUnconfirmed
     }
 
     private func confirmSeek(to target: Double, track: TrackIdentity, session: MusicSession) async throws {

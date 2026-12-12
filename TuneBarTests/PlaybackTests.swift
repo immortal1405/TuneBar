@@ -74,15 +74,27 @@ struct PlaybackTests {
     func timelineWaitsForMusicToReportAnAdvancingPlayhead() throws {
         let track = try #require(fixture("playing").state.snapshot)
         let delayed = TimelineAnchor(snapshot: track.resampled(position: 0, at: sampleTime, playback: .playing))
-        #expect(delayed.isWaitingForPosition)
+        #expect(delayed.isWaitingForPosition(since: sampleTime, at: sampleTime))
         #expect(delayed.elapsed(at: sampleTime + .seconds(2)) == 0)
+        let later = sampleTime + .seconds(5)
+        let stillAtZero = TimelineAnchor(snapshot: track.resampled(position: 0, at: later, playback: .playing))
+        #expect(!stillAtZero.isWaitingForPosition(since: sampleTime, at: later))
+        #expect(stillAtZero.elapsed(at: later) == 0)
 
         let started = TimelineAnchor(snapshot: track.resampled(position: 0.5, at: sampleTime, playback: .playing))
-        #expect(!started.isWaitingForPosition)
+        #expect(!started.isWaitingForPosition(since: sampleTime, at: sampleTime))
         #expect(started.elapsed(at: sampleTime + .seconds(1)) == 1.5)
 
         let paused = TimelineAnchor(snapshot: track.resampled(position: 0, at: sampleTime, playback: .paused))
-        #expect(!paused.isWaitingForPosition)
+        #expect(!paused.isWaitingForPosition(since: sampleTime, at: sampleTime))
+
+        let unavailable = TimelineAnchor(snapshot: track.resampled(position: nil, at: sampleTime, playback: .playing))
+        #expect(!unavailable.isWaitingForPosition(since: sampleTime, at: sampleTime))
+        #expect(unavailable.elapsed(at: sampleTime) == nil)
+
+        let preview = TimelineAnchor(snapshot: delayed.snapshot, projectsFromZero: true)
+        #expect(!preview.isWaitingForPosition(since: sampleTime, at: sampleTime))
+        #expect(preview.elapsed(at: sampleTime + .seconds(2)) == 2)
     }
 
     @Test
@@ -258,6 +270,8 @@ private actor RecordingPlayerActions: MediaProvider {
     private(set) var sentTracks: [TrackIdentity] = []
 
     init(snapshot: MediaSnapshot) { self.snapshot = snapshot }
+
+    func currentSnapshot() -> MediaSnapshot? { snapshot }
 
     func updates() -> AsyncStream<ProviderState> {
         AsyncStream { continuation in

@@ -46,6 +46,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             store?.onListeningEvent = { [weak lastFM] event in lastFM?.receive(event) }
             let artwork = ArtworkStore(provider: provider)
             artwork.onChange = { [weak self] image in self?.updateStatusImage(image) }
+            store?.onSnapshot = { [weak artwork] snapshot in artwork?.refreshNativeIfNeeded(for: snapshot.identity) }
             artworkStore = artwork
             provider.startMonitoring()
         }

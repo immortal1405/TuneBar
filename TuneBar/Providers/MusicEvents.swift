@@ -29,6 +29,8 @@ enum MusicEventError: LocalizedError, Equatable {
     case processGone, consentNeeded, permissionDenied, timedOut, trackChanged, unsupported, malformedReply
     case settingUnconfirmed(String)
     case seekUnconfirmed
+    case playbackUnconfirmed
+    case outputUnconfirmed
     case appleEvent(OSStatus)
 
     init(status: OSStatus) {
@@ -52,6 +54,8 @@ enum MusicEventError: LocalizedError, Equatable {
         case .malformedReply: "Music returned an unexpected response."
         case .settingUnconfirmed(let setting): "Music didn’t change \(setting) for this playback."
         case .seekUnconfirmed: "Music didn’t confirm the seek. Showing its actual playback position."
+        case .playbackUnconfirmed: "Music didn’t confirm the playback change."
+        case .outputUnconfirmed: "Music didn’t confirm the audio output change."
         case .appleEvent(let code): "Music could not complete the request (\(code))."
         }
     }

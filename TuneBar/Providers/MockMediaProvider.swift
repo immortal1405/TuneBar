@@ -39,6 +39,8 @@ actor MockMediaProvider: MediaProvider {
 
     func updates() -> AsyncStream<ProviderState> { stream }
 
+    func currentSnapshot() async -> MediaSnapshot? { state.snapshot }
+
     // Phase 1 has one consumer, the app's MediaStore.
     deinit { continuation.finish() }
 
@@ -57,7 +59,7 @@ actor MockMediaProvider: MediaProvider {
         }
 
         let time = now()
-        let elapsed = TimelineAnchor(snapshot: track).elapsed(at: time)
+        let elapsed = TimelineAnchor(snapshot: track, projectsFromZero: true).elapsed(at: time)
         let updated: MediaSnapshot
 
         switch command {

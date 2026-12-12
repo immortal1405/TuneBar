@@ -202,7 +202,7 @@ struct PlayerView: View {
     }
 
     private func timeline(_ track: MediaSnapshot, at time: ContinuousClock.Instant) -> some View {
-        let anchor = TimelineAnchor(snapshot: track)
+        let anchor = TimelineAnchor(snapshot: track, projectsFromZero: isPreview)
         let pendingSeek: Double? = if case let .seek(seconds) = pendingCommand(for: track),
                                      seconds.isFinite, let duration = track.durationSeconds {
             min(duration, max(0, seconds))
@@ -210,7 +210,8 @@ struct PlayerView: View {
             nil
         }
         let preview = seekPreview(for: track) ?? pendingSeek
-        let loading = preview == nil && (anchor.isWaitingForPosition || store.startingPlayback == track.identity)
+        let loading = preview == nil && (anchor.isWaitingForPosition(since: store.waitingForPositionSince, at: time)
+            || store.startingPlayback == track.identity)
         let elapsed = preview ?? anchor.elapsed(at: time)
         let remaining = preview.flatMap { seconds in track.durationSeconds.map { max(0, $0 - seconds) } }
             ?? anchor.remaining(at: time)
@@ -421,7 +422,8 @@ struct PlayerView: View {
     ) -> some View {
         symbolButton(title, symbol: symbol, tint: tint, size: size, active: active, prominent: prominent,
                      showsBackground: showsBackground) {
-            Task { await store.send(command) }
+            let track = command.followsTrackChanges ? nil : store.state.snapshot?.identity
+            Task { await store.send(command, expectedTrack: track) }
         }
         .disabled(!enabled)
         .opacity(enabled ? 1 : 0.4)
