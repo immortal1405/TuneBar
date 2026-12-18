@@ -21,10 +21,10 @@ final class MusicMediaProvider: MediaProvider {
 
     private let logger = Logger(subsystem: "local.tunebar.app", category: "Music")
     private let events: any MusicEvents
+    private let runningProcess: @MainActor () -> MusicProcess?
     private let stream: AsyncStream<ProviderState>
     private let continuation: AsyncStream<ProviderState>.Continuation
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
-    private var musicHint: NSObjectProtocol?
     private var state: ProviderState = .closed
     private var session: MusicSession?
     private var generation: UInt64 = 0
@@ -42,8 +42,10 @@ final class MusicMediaProvider: MediaProvider {
     private var failures = 0
     private var emptyReads = 0
 
-    init(events: any MusicEvents = NativeMusicEvents()) {
+    init(events: any MusicEvents = NativeMusicEvents(),
+         runningProcess: @escaping @MainActor () -> MusicProcess? = { MusicProcess.running }) {
         self.events = events
+        self.runningProcess = runningProcess
         (stream, continuation) = AsyncStream.makeStream(bufferingPolicy: .bufferingNewest(1))
         continuation.yield(.closed)
     }
@@ -66,7 +68,24 @@ final class MusicMediaProvider: MediaProvider {
                                              object: nil, queue: .main) { [weak self] notification in
             guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
                   app.bundleIdentifier == MusicProcess.bundleID else { return }
-            Task { @MainActor in self?.setProcess(MusicProcess.running) }
+            let process = app.isTerminated ? nil : MusicProcess(pid: app.processIdentifier, launchedAt: app.launchDate)
+            Task { @MainActor in
+                guard let self else { return }
+                self.setProcess(process ?? self.runningProcess())
+            }
+        }
+        let activated = workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification,
+                                              object: nil, queue: .main) { [weak self] notification in
+            guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                  app.bundleIdentifier == MusicProcess.bundleID else { return }
+            let process = app.isTerminated ? nil : MusicProcess(pid: app.processIdentifier, launchedAt: app.launchDate)
+            Task { @MainActor in
+                guard let self, self.session == nil || self.state.isIdle else { return }
+                if self.session == nil, let process {
+                    self.setProcess(process)
+                }
+                self.reconnectIfNeeded()
+            }
         }
         let terminated = workspace.addObserver(forName: NSWorkspace.didTerminateApplicationNotification,
                                                 object: nil, queue: .main) { [weak self] notification in
@@ -75,33 +94,46 @@ final class MusicMediaProvider: MediaProvider {
             Task { @MainActor in
                 guard let self, self.session?.process.pid == pid else { return }
                 self.setProcess(nil)
-                if let replacement = MusicProcess.running, replacement.pid != pid {
+                if let replacement = self.runningProcess(), replacement.pid != pid {
                     self.setProcess(replacement)
                 }
             }
         }
         let wake = workspace.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in
-                guard let self else { return }
-                self.setProcess(MusicProcess.running)
-                if self.state.snapshot != nil { self.publish(.connecting) }
-                self.scheduleRefresh(after: .zero)
-            }
+            Task { @MainActor in self?.handleSystemResume() }
         }
-        observers = [(workspace, launched), (workspace, terminated), (workspace, wake)]
-        musicHint = DistributedNotificationCenter.default().addObserver(
-            forName: Notification.Name("com.apple.Music.playerInfo"), object: nil, queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in self?.refreshMusicDetails() }
+        let screenWake = workspace.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.handleSystemResume() }
         }
-        setProcess(MusicProcess.running)
+        let sessionActive = workspace.addObserver(forName: NSWorkspace.sessionDidBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.handleSystemResume() }
+        }
+        observers = [
+            (workspace, launched),
+            (workspace, activated),
+            (workspace, terminated),
+            (workspace, wake),
+            (workspace, screenWake),
+            (workspace, sessionActive),
+        ]
+        DistributedNotificationCenter.default().addObserver(
+            self,
+            selector: #selector(handlePlayerInfoNotification),
+            name: Notification.Name("com.apple.Music.playerInfo"),
+            object: nil,
+            suspensionBehavior: .deliverImmediately
+        )
+        setProcess(runningProcess())
     }
 
     func stopMonitoring() {
         for (center, observer) in observers { center.removeObserver(observer) }
         observers.removeAll()
-        if let musicHint { DistributedNotificationCenter.default().removeObserver(musicHint) }
-        musicHint = nil
+        DistributedNotificationCenter.default().removeObserver(
+            self,
+            name: Notification.Name("com.apple.Music.playerInfo"),
+            object: nil
+        )
         setProcess(nil)
         readTask?.cancel()
         authorizationTask?.cancel()
@@ -127,9 +159,38 @@ final class MusicMediaProvider: MediaProvider {
     func setExpanded(_ expanded: Bool) {
         isExpanded = expanded
         if expanded {
-            if !observers.isEmpty { setProcess(MusicProcess.running) }
-            refreshMusicDetails()
+            reconnectIfNeeded()
         }
+    }
+
+    func reconnectIfNeeded() {
+        if !observers.isEmpty {
+            reconnectProcessIfNeeded()
+        }
+        refreshMusicDetails()
+    }
+
+    func handlePlayerInfoHint() {
+        reconnectProcessIfNeeded()
+        refreshMusicDetails()
+    }
+
+    private func reconnectProcessIfNeeded() {
+        if session == nil || session?.process.isRunning() != true {
+            setProcess(runningProcess())
+        }
+    }
+
+    @objc private nonisolated func handlePlayerInfoNotification(_ notification: Notification) {
+        Task { @MainActor [weak self] in
+            self?.handlePlayerInfoHint()
+        }
+    }
+
+    private func handleSystemResume() {
+        setProcess(runningProcess())
+        if state.snapshot != nil { publish(.connecting) }
+        scheduleRefresh(after: .zero)
     }
 
     private func refreshMusicDetails() {
@@ -454,9 +515,14 @@ final class MusicMediaProvider: MediaProvider {
 
     private func accept(_ error: any Error) {
         switch error as? MusicEventError {
-        case .processGone where session?.process.isRunning() != true:
-            let running = MusicProcess.running
-            setProcess(running?.isRunning() == true ? running : nil)
+        case .processGone:
+            let running = runningProcess()
+            if running != session?.process {
+                setProcess(running)
+            } else {
+                failures = min(failures + 1, 4)
+                publish(.unavailable("Music connection was interrupted."))
+            }
         case .consentNeeded:
             publish(.consentRequired)
         case .permissionDenied:

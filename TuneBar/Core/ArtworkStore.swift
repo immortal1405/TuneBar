@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Observation
 
@@ -19,11 +20,14 @@ final class ArtworkStore {
     private let cache = NSCache<NSString, CacheEntry>()
     private let nativeRetryDelays: [Duration]
     private let nativeRefreshInterval: Duration
+    private let nativeVerificationDelay: Duration?
     private var task: Task<Void, Never>?
     private var catalogTask: Task<Void, Never>?
     private var paletteTask: Task<Void, Never>?
+    private var verificationTask: Task<Void, Never>?
     private var nativeRefreshAttempts = 0
     private var nextNativeRetry: ContinuousClock.Instant?
+    private var lastNativeArtwork: (digest: SHA256.Digest, releaseKey: NSString?)?
     private var requestID = UUID()
     private var track: TrackIdentity?
     private var artist: String?
@@ -34,10 +38,12 @@ final class ArtworkStore {
 
     init(provider: MusicMediaProvider,
          nativeRetryDelays: [Duration] = [.zero, .milliseconds(80), .milliseconds(230), .milliseconds(550), .seconds(1.1)],
-         nativeRefreshInterval: Duration = .seconds(2)) {
+         nativeRefreshInterval: Duration = .seconds(2),
+         nativeVerificationDelay: Duration? = .seconds(1.2)) {
         self.provider = provider
         self.nativeRetryDelays = nativeRetryDelays
         self.nativeRefreshInterval = nativeRefreshInterval
+        self.nativeVerificationDelay = nativeVerificationDelay
         cache.countLimit = 16
         cache.totalCostLimit = 8 * 1_024 * 1_024
     }
@@ -66,7 +72,9 @@ final class ArtworkStore {
         let requestID = self.requestID
         task = Task { [weak self] in
             guard let self else { return }
-            if await self.loadNative(for: track, releaseKey: self.releaseKey, requestID: requestID) { return }
+            let allowStale = self.nativeRefreshAttempts >= 1
+            if await self.loadNative(for: track, releaseKey: self.releaseKey,
+                                     requestID: requestID, allowStaleDuplicate: allowStale) { return }
             guard !Task.isCancelled, self.requestID == requestID else { return }
             self.nativeRefreshAttempts = min(2, self.nativeRefreshAttempts + 1)
             self.scheduleNativeRetry(requestID: requestID)
@@ -89,6 +97,8 @@ final class ArtworkStore {
         catalogTask = nil
         paletteTask?.cancel()
         paletteTask = nil
+        verificationTask?.cancel()
+        verificationTask = nil
         nativeRefreshAttempts = 0
         nextNativeRetry = nil
         let requestID = UUID()
@@ -163,16 +173,56 @@ final class ArtworkStore {
         nextNativeRetry = ContinuousClock.now + nativeRefreshInterval * (1 << nativeRefreshAttempts)
     }
 
-    private func loadNative(for track: TrackIdentity, releaseKey: NSString?, requestID: UUID) async -> Bool {
+    private func loadNative(
+        for track: TrackIdentity,
+        releaseKey: NSString?,
+        requestID: UUID,
+        allowStaleDuplicate: Bool = false
+    ) async -> Bool {
         let data = try? await provider.artwork(for: track)
         guard !Task.isCancelled, self.requestID == requestID, let data else { return false }
+        let digest = SHA256.hash(data: data)
+        if !allowStaleDuplicate,
+           let previous = lastNativeArtwork,
+           previous.digest == digest,
+           previous.releaseKey != releaseKey || releaseKey == nil {
+            // Music.app can temporarily return the previous track's artwork bytes right after a track change.
+            return false
+        }
         let artwork = await Self.thumbnail(data)
         guard !Task.isCancelled, self.requestID == requestID, let artwork else { return false }
+        lastNativeArtwork = (digest, releaseKey)
         catalogTask?.cancel()
         catalogTask = nil
         displayingCatalogCover = false
         show(artwork, keys: [cacheKey(for: track), releaseKey].compactMap { $0 }, requestID: requestID)
+        scheduleVerification(for: track, releaseKey: releaseKey, digest: digest, requestID: requestID)
         return true
+    }
+
+    private func scheduleVerification(
+        for track: TrackIdentity,
+        releaseKey: NSString?,
+        digest: SHA256.Digest,
+        requestID: UUID
+    ) {
+        guard let delay = nativeVerificationDelay else { return }
+        verificationTask?.cancel()
+        verificationTask = Task { [weak self] in
+            do { try await Task.sleep(for: delay) } catch { return }
+            guard let self, !Task.isCancelled, self.requestID == requestID else { return }
+            let data = try? await self.provider.artwork(for: track)
+            guard !Task.isCancelled, self.requestID == requestID, let data else { return }
+            let updatedDigest = SHA256.hash(data: data)
+            guard updatedDigest != digest else { return }
+            let artwork = await Self.thumbnail(data)
+            guard !Task.isCancelled, self.requestID == requestID, let artwork else { return }
+            self.lastNativeArtwork = (updatedDigest, releaseKey)
+            self.catalogTask?.cancel()
+            self.catalogTask = nil
+            self.displayingCatalogCover = false
+            self.show(artwork, keys: [self.cacheKey(for: track), releaseKey].compactMap { $0 }, requestID: requestID)
+        }
     }
 
     private static func thumbnail(_ data: Data) async -> TrackArtwork? {

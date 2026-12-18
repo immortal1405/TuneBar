@@ -36,7 +36,7 @@ struct DesktopPanelTests {
         let provider = MockMediaProvider(scenarios: try fixtures())
         let store = MediaStore(provider: provider, initial: .closed)
         let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        let panel = ClickPlayerPanel()
+        let panel = ClickPlayerPanel(dismissesOnResignKey: false)
         defer {
             panel.dismiss()
             NSStatusBar.system.removeStatusItem(status)
@@ -65,6 +65,58 @@ struct DesktopPanelTests {
         }
         #expect(window.frame.size == PlayerPlacement.standbySize)
         #expect(window.frame.maxY == top && panel.isVisible)
+    }
+
+    @Test @MainActor
+    func outputPickerOpensInAttachedPanelWithoutClosingOrResizingPlayer() throws {
+        let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let panel = ClickPlayerPanel(dismissesOnResignKey: false)
+        defer {
+            panel.dismiss()
+            NSStatusBar.system.removeStatusItem(status)
+        }
+        let button = try #require(status.button)
+        let screen = try #require(button.window?.screen)
+        var visibility: [Bool] = []
+        panel.onVisibilityChange = { visibility.append($0) }
+
+        let outputState = OutputPickerState()
+        let beforeWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
+        panel.prepareOutput {
+            OutputPickerAttachment(state: outputState, artwork: nil, alwaysRender: true,
+                                   close: {}, select: { _ in }, openSettings: {})
+        }
+        panel.show(under: button, size: PlayerPlacement.clickSize, content: Text("Player"))
+        let mainWindow = try #require(NSApp.windows.first {
+            !beforeWindows.contains(ObjectIdentifier($0)) && $0.isVisible && $0.canBecomeKey
+        })
+        let initialFrame = mainWindow.frame
+
+        panel.setOutputPickerVisible(true)
+        #expect(panel.isVisible)
+        #expect(panel.isOutputPickerVisible)
+        #expect(visibility == [true])
+        #expect(mainWindow.frame == initialFrame)
+
+        let outputWindow = try #require(NSApp.windows.first {
+            !beforeWindows.contains(ObjectIdentifier($0)) && $0 !== mainWindow && $0.isVisible
+        })
+        checkOverlay(outputWindow)
+        #expect(!outputWindow.canBecomeKey)
+        #expect(outputWindow.frame.maxY <= mainWindow.frame.minY + 1)
+
+        panel.setOutputPickerVisible(false)
+        #expect(panel.isVisible)
+        #expect(!panel.isOutputPickerVisible)
+        #expect(visibility == [true])
+        #expect(mainWindow.frame == initialFrame)
+
+        panel.setOutputPickerVisible(true)
+        #expect(panel.isOutputPickerVisible)
+        panel.dismissForExternalClick(at: CGPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY))
+        #expect(!panel.isVisible)
+        #expect(!panel.isOutputPickerVisible)
+        #expect(visibility == [true, false])
     }
 
     @Test @MainActor
@@ -112,6 +164,60 @@ struct DesktopPanelTests {
         player.movePointer(to: entry, over: geometry, at: sampleTime + .milliseconds(1_235))
         player.setClickPlayerOpen(true)
         #expect(changes == [true, false, true, false])
+    }
+
+    @Test @MainActor
+    func desktopPlayerWindowStaysOptionalAndLeavesMenuBarActiveWhenClosed() async throws {
+        let previews = try fixtures()
+        let playing = try #require(previews.first { $0.id == "playing" })
+        let provider = MockMediaProvider(scenarios: previews, initial: playing.state)
+        let store = MediaStore(provider: provider, initial: playing.state)
+        let status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let desktop = DesktopPlayerWindow(autosaveName: nil)
+        defer {
+            desktop.close()
+            NSStatusBar.system.removeStatusItem(status)
+            store.stopObserving()
+        }
+
+        var visibility: [Bool] = []
+        var openStates: [Bool] = []
+        desktop.onVisibilityChange = { visibility.append($0) }
+        desktop.onOpenStateChange = { openStates.append($0) }
+
+        let previousWindows = Set(NSApp.windows.map(ObjectIdentifier.init))
+        desktop.show { DesktopPlayerView(store: store, isPresented: { desktop.isVisible }) }
+
+        let window = try #require(NSApp.windows.first { !previousWindows.contains(ObjectIdentifier($0)) && $0.isVisible })
+        #expect(window.styleMask.contains([.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]))
+        #expect(!window.styleMask.contains(.nonactivatingPanel))
+        #expect(desktop.isVisible)
+        #expect(desktop.isOpen)
+        #expect(visibility == [true])
+        #expect(openStates == [true])
+
+        // Opening another window or resigning key keeps the desktop window open.
+        let sibling = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 120, height: 120),
+                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        sibling.isReleasedWhenClosed = false
+        sibling.makeKeyAndOrderFront(nil)
+        defer { sibling.close() }
+        #expect(desktop.isVisible)
+        #expect(desktop.isOpen)
+
+        desktop.close()
+        #expect(!desktop.isVisible)
+        #expect(!desktop.isOpen)
+        #expect(visibility == [true, false])
+        #expect(openStates == [true, false])
+        #expect(status.isVisible)
+
+        // Reopening reuses the window cleanly.
+        desktop.show { DesktopPlayerView(store: store, isPresented: { desktop.isVisible }) }
+        #expect(desktop.isVisible)
+        #expect(desktop.isOpen)
+        #expect(visibility == [true, false, true])
+        #expect(openStates == [true, false, true])
     }
 
     @MainActor

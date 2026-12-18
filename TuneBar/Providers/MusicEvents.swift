@@ -25,6 +25,14 @@ struct MusicSession: Equatable, Sendable {
     let generation: UInt64
 }
 
+enum MusicOptionSupport {
+    static let radioTunerPlaylistClass: DescType = 0x63525450 // cRTP
+
+    static func isSupported(hasFiniteDuration: Bool, playlistClass: DescType?) -> Bool {
+        hasFiniteDuration && playlistClass != radioTunerPlaylistClass
+    }
+}
+
 enum MusicEventError: LocalizedError, Equatable {
     case processGone, consentNeeded, permissionDenied, timedOut, trackChanged, unsupported, malformedReply
     case settingUnconfirmed(String)
@@ -186,9 +194,9 @@ private struct Transaction {
         case databaseID = 0x70444944     // pDID
         case rawArtwork = 0x70526177     // pRaw
         case pictureArtwork = 0x70504354 // pPCT
+        case artworkDownloaded = 0x70446c41 // pDlA
         case currentPlaylist = 0x70506c61 // pPla
         case objectClass = 0x70636c73    // pcls
-        case playlistKind = 0x7053704b   // pSpK
         case shuffle = 0x70536845        // pShE
         case repeatMode = 0x70527074     // pRpt
         case favorite = 0x704c6f76       // pLov
@@ -228,7 +236,9 @@ private struct Transaction {
             album = try field(.album, of: track)?.stringValue
             duration = try number(.duration, of: track)
         }
-        let options = options(for: track, refreshing: cached == nil ? .options : detail, previous: cached?.options)
+        let hasFiniteDuration = duration.map { $0.isFinite && $0 > 0 } ?? false
+        let options = options(for: track, refreshing: cached == nil ? .options : detail,
+                              previous: cached?.options, hasFiniteDuration: hasFiniteDuration)
         let playback = try playbackState()
         let position = try number(.position)
         let sampledAt = ContinuousClock.now
@@ -249,15 +259,26 @@ private struct Transaction {
     }
 
     private func options(for track: NSAppleEventDescriptor, refreshing detail: MusicSnapshotDetail,
-                         previous: MusicOptions?) -> MusicOptions {
+                         previous: MusicOptions?, hasFiniteDuration: Bool) -> MusicOptions {
         let readsShuffle = detail == .options || detail == .shuffle
         let readsLoop = detail == .options || detail == .loop
-        let playlist = readsShuffle || readsLoop ? try? field(.currentPlaylist) : nil
         var result = previous ?? MusicOptions()
-        if readsShuffle { result.shuffle = shuffleState(in: playlist) }
-        if readsLoop {
-            let mode = (try? field(.repeatMode)).flatMap { Self.repeatMode(for: $0.enumCodeValue) }
-            result.repeatMode = Self.availableRepeatMode(mode, hasPlaylist: playlist != nil)
+        if readsShuffle || readsLoop {
+            let playlistClass = hasFiniteDuration ? currentPlaylistClass() : nil
+            let supported = MusicOptionSupport.isSupported(
+                hasFiniteDuration: hasFiniteDuration,
+                playlistClass: playlistClass
+            )
+            if readsShuffle {
+                result.shuffle = supported
+                    ? (try? field(.shuffle)?.coerce(toDescriptorType: DescType(typeBoolean)))?.booleanValue
+                    : nil
+            }
+            if readsLoop {
+                result.repeatMode = supported
+                    ? (try? field(.repeatMode)).flatMap { Self.repeatMode(for: $0.enumCodeValue) }
+                    : nil
+            }
         }
         if detail == .options || detail == .favorite {
             result.favorite = (try? field(.favorite, of: track)?.coerce(toDescriptorType: DescType(typeBoolean)))?.booleanValue
@@ -275,6 +296,12 @@ private struct Transaction {
             keyData: NSAppleEventDescriptor(int32: 1),
             container: track
         )
+        if let downloaded = (try? field(.artworkDownloaded, of: artwork)?
+            .coerce(toDescriptorType: DescType(typeBoolean)))?.booleanValue,
+           !downloaded {
+            // Music.app can expose stale image bytes from an earlier song when artwork is not downloaded.
+            return nil
+        }
         for property in [Property.rawArtwork, .pictureArtwork] {
             guard let descriptor = try? field(property, of: artwork) else { continue }
             let byteCount = AEGetDescDataSize(descriptor.aeDesc)
@@ -289,11 +316,16 @@ private struct Transaction {
         return nil
     }
 
-    private func shuffleState(in playlist: NSAppleEventDescriptor?) -> Bool? {
-        guard let playlist,
-              (try? field(.objectClass, of: playlist)?.typeCodeValue) == 0x63557350, // cUsP
-              (try? field(.playlistKind, of: playlist)?.enumCodeValue) == 0x6b4e6f6e else { return nil } // kNon
-        return (try? field(.shuffle)?.coerce(toDescriptorType: DescType(typeBoolean)))?.booleanValue
+    private func currentPlaylistClass() -> DescType? {
+        guard let playlist = try? field(.currentPlaylist) else { return nil }
+        return try? field(.objectClass, of: playlist)?.typeCodeValue
+    }
+
+    private func supportsPlaybackOptions(for track: NSAppleEventDescriptor) throws -> Bool {
+        let duration = try number(.duration, of: track)
+        let hasFiniteDuration = duration.map { $0.isFinite && $0 > 0 } ?? false
+        guard hasFiniteDuration else { return false }
+        return MusicOptionSupport.isSupported(hasFiniteDuration: true, playlistClass: currentPlaylistClass())
     }
 
     private func identity(of track: NSAppleEventDescriptor) throws -> TrackIdentity {
@@ -340,13 +372,16 @@ private struct Transaction {
             try set(.position, to: NSAppleEventDescriptor(double: min(max(seconds, 0), duration)))
             return
         case .setShuffle(let value):
-            guard shuffleState(in: try? field(.currentPlaylist)) != nil else { throw MusicEventError.unsupported }
+            guard try supportsPlaybackOptions(for: track),
+                  (try? field(.shuffle)?.coerce(toDescriptorType: DescType(typeBoolean))) != nil else {
+                throw MusicEventError.unsupported
+            }
             try ensureCurrent(track)
             try set(.shuffle, to: NSAppleEventDescriptor(boolean: value))
             return
         case .setRepeat(let mode):
-            let current = (try? field(.repeatMode)).flatMap { Self.repeatMode(for: $0.enumCodeValue) }
-            guard Self.availableRepeatMode(current, hasPlaylist: (try? field(.currentPlaylist)) != nil) != nil else {
+            guard try supportsPlaybackOptions(for: track),
+                  (try? field(.repeatMode)).flatMap({ Self.repeatMode(for: $0.enumCodeValue) }) != nil else {
                 throw MusicEventError.unsupported
             }
             try ensureCurrent(track)
@@ -441,12 +476,6 @@ private struct Transaction {
         repeatCodes.first { $0.value == code }?.key
     }
 
-    private static func availableRepeatMode(_ mode: MusicRepeat?, hasPlaylist: Bool) -> MusicRepeat? {
-        // Music can report Off even for playback contexts where repeat writes are ignored.
-        if mode == .off && !hasPlaylist { return nil }
-        return mode
-    }
-
     private static func repeatCode(for mode: MusicRepeat) -> DescType {
         repeatCodes[mode, default: 0x6b52704f]
     }
@@ -529,7 +558,7 @@ private struct Transaction {
     }
 
     private func reply(to event: NSAppleEventDescriptor) throws -> NSAppleEventDescriptor {
-        guard session.process.isRunning() else { throw MusicEventError.processGone }
+        guard kill(session.process.pid, 0) == 0 || errno == EPERM else { throw MusicEventError.processGone }
         let left = ContinuousClock.now.duration(to: deadline).components
         let seconds = Double(left.seconds) + Double(left.attoseconds) / 1e18
         guard seconds > 0 else { throw MusicEventError.timedOut }

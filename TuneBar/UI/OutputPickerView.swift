@@ -29,12 +29,13 @@ final class OutputPickerState {
 struct OutputPickerAttachment: View {
     let state: OutputPickerState
     let artwork: ArtworkStore?
+    var alwaysRender = false
     let close: () -> Void
     let select: (MusicOutput) -> Void
     let openSettings: () -> Void
 
     var body: some View {
-        if state.isPresented {
+        if alwaysRender || state.isPresented {
             let colors = artwork?.current?.ambientColors ?? []
             OutputPickerView(state: state,
                              palette: PlayerArtworkPalette(tint: colors.first ?? artwork?.tint,
@@ -50,6 +51,8 @@ struct OutputPickerView: View {
     static let spacing: CGFloat = 8
     let state: OutputPickerState
     let palette: PlayerArtworkPalette
+    var width: CGFloat? = PlayerPlacement.clickSize.width
+    var maxHeight: CGFloat? = Self.height
     let close: () -> Void
     let select: (MusicOutput) -> Void
     let openSettings: () -> Void
@@ -122,7 +125,8 @@ struct OutputPickerView: View {
         }
         .foregroundStyle(.white)
         .padding(13)
-        .frame(width: PlayerPlacement.clickSize.width, height: Self.height)
+        .frame(width: width, height: maxHeight)
+        .frame(maxWidth: width == nil ? .infinity : nil, maxHeight: maxHeight == nil ? .infinity : nil)
         .background {
             palette.background
                 .clipShape(RoundedRectangle(cornerRadius: 17))

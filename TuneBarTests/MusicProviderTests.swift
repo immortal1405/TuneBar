@@ -1,4 +1,6 @@
+import CoreGraphics
 import Foundation
+import ImageIO
 import Testing
 @testable import TuneBar
 
@@ -92,6 +94,51 @@ struct MusicProviderTests {
         await #expect(throws: MusicEventError.processGone) {
             _ = try await NativeMusicEvents().read(session)
         }
+    }
+
+    @Test
+    func playbackOptionsAllowCatalogAlbumsAndPlaylistsWhileExcludingRadio() {
+        #expect(MusicOptionSupport.isSupported(hasFiniteDuration: true, playlistClass: nil))
+        #expect(MusicOptionSupport.isSupported(hasFiniteDuration: true, playlistClass: 0x63557350)) // cUsP
+        #expect(MusicOptionSupport.isSupported(hasFiniteDuration: true, playlistClass: 0x63537550)) // cSuP
+        #expect(!MusicOptionSupport.isSupported(hasFiniteDuration: true, playlistClass: MusicOptionSupport.radioTunerPlaylistClass))
+        #expect(!MusicOptionSupport.isSupported(hasFiniteDuration: false, playlistClass: nil))
+        #expect(!MusicOptionSupport.isSupported(hasFiniteDuration: false, playlistClass: 0x63557350))
+    }
+
+    @Test @MainActor
+    func playerInfoHintReconnectsFromClosedIdleState() async throws {
+        let events = ControlledMusicEvents()
+        var current: MusicProcess?
+        let provider = MusicMediaProvider(events: events, runningProcess: { current })
+        defer { provider.stopMonitoring() }
+        var updates = provider.updates().makeAsyncIterator()
+        #expect(await updates.next() == .closed)
+
+        current = MusicProcess(pid: 201, launchedAt: nil)
+        provider.handlePlayerInfoHint()
+        let track = try #require(await nextTrack(from: &updates))
+        #expect(track.identity.itemKey == "pid:201")
+        #expect(track.playback == .playing)
+    }
+
+    @Test @MainActor
+    func transientProcessGoneDoesNotTrapProviderInClosedWhenMusicIsRunning() async throws {
+        let events = ControlledMusicEvents(readError: .processGone)
+        let running = MusicProcess(pid: 202, launchedAt: nil)
+        let provider = MusicMediaProvider(events: events, runningProcess: { running })
+        defer { provider.stopMonitoring() }
+        var updates = provider.updates().makeAsyncIterator()
+        provider.setProcess(running)
+
+        while let state = await updates.next() {
+            if case .unavailable = state { break }
+        }
+        await events.setReadError(nil)
+        provider.handlePlayerInfoHint()
+        let recovered = try #require(await nextTrack(from: &updates))
+        #expect(recovered.identity.itemKey == "pid:202")
+        #expect(recovered.playback == .playing)
     }
 
     @Test @MainActor
@@ -301,6 +348,101 @@ struct MusicProviderTests {
     }
 
     @Test @MainActor
+    func staleDuplicateArtworkFromPreviousAlbumIsRejectedUntilNewCoverArrives() async throws {
+        let oldCover = try solidPNG(red: 0.9, green: 0.1, blue: 0.1)
+        let newCover = try solidPNG(red: 0.1, green: 0.5, blue: 0.9)
+        let events = ControlledMusicEvents()
+        await events.setArtworkSequence([oldCover, oldCover, newCover])
+        let provider = MusicMediaProvider(events: events)
+        defer { provider.stopMonitoring() }
+        var updates = provider.updates().makeAsyncIterator()
+        provider.setProcess(MusicProcess(pid: 114, launchedAt: nil))
+        let firstTrack = try #require(await nextTrack(from: &updates))
+
+        let artwork = ArtworkStore(
+            provider: provider,
+            nativeRetryDelays: [.zero, .milliseconds(10), .milliseconds(20)],
+            nativeVerificationDelay: nil
+        )
+        let (changes, continuation) = AsyncStream.makeStream(of: TrackArtwork.self)
+        artwork.onChange = { if let art = $0 { continuation.yield(art) } }
+        var covers = changes.makeAsyncIterator()
+
+        artwork.update(to: firstTrack.identity, artist: "The Weeknd", album: "After Hours", title: "After Hours")
+        let firstArt = try #require(await covers.next())
+        #expect((firstArt.averageColor?.red ?? 0) > 0.7)
+
+        try await provider.send(.next, expectedTrack: firstTrack.identity)
+        let secondTrack = try #require(await nextTrack(from: &updates))
+        #expect(secondTrack.identity != firstTrack.identity)
+
+        artwork.update(to: secondTrack.identity, artist: "The Japanese House", album: "Pools to Bathe In - EP", title: "Teeth")
+        // Second read returns oldCover (rejected as stale duplicate); retry receives newCover.
+        var resolved: TrackArtwork?
+        while let next = await covers.next() {
+            if (next.averageColor?.blue ?? 0) > 0.7 {
+                resolved = next
+                break
+            }
+        }
+        let finalArt = try #require(resolved)
+        #expect((finalArt.averageColor?.red ?? 1) < 0.3)
+        #expect(await events.artworkReads == 3)
+    }
+
+    @Test @MainActor
+    func postLoadVerificationReplacesArtworkIfMusicUpdatesCoverAfterInitialRead() async throws {
+        let staleCover = try solidPNG(red: 0.9, green: 0.1, blue: 0.1)
+        let realCover = try solidPNG(red: 0.1, green: 0.8, blue: 0.2)
+        let events = ControlledMusicEvents()
+        await events.setArtworkSequence([staleCover, realCover])
+        let provider = MusicMediaProvider(events: events)
+        defer { provider.stopMonitoring() }
+        var updates = provider.updates().makeAsyncIterator()
+        provider.setProcess(MusicProcess(pid: 115, launchedAt: nil))
+        let track = try #require(await nextTrack(from: &updates))
+
+        let artwork = ArtworkStore(
+            provider: provider,
+            nativeRetryDelays: [.zero],
+            nativeVerificationDelay: .milliseconds(30)
+        )
+        let (changes, continuation) = AsyncStream.makeStream(of: TrackArtwork.self)
+        artwork.onChange = { if let art = $0 { continuation.yield(art) } }
+        var covers = changes.makeAsyncIterator()
+
+        artwork.update(to: track.identity, artist: "The Japanese House", album: "Pools to Bathe In - EP", title: "Teeth")
+        let initial = try #require(await covers.next())
+        #expect((initial.averageColor?.red ?? 0) > 0.7)
+
+        var verified: TrackArtwork?
+        while let next = await covers.next() {
+            if (next.averageColor?.green ?? 0) > 0.6 {
+                verified = next
+                break
+            }
+        }
+        let finalArt = try #require(verified)
+        #expect((finalArt.averageColor?.green ?? 0) > 0.6)
+        #expect(await events.artworkReads == 2)
+    }
+
+    private func solidPNG(red: CGFloat, green: CGFloat, blue: CGFloat) throws -> Data {
+        let context = try #require(CGContext(
+            data: nil, width: 16, height: 16, bitsPerComponent: 8, bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        context.setFillColor(red: red, green: green, blue: blue, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 16, height: 16))
+        let image = try #require(context.makeImage())
+        let data = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, image, nil)
+        try #require(CGImageDestinationFinalize(destination))
+        return data as Data
+    }
+
+    @Test @MainActor
     func repeatedTrackChangesRecoverWithoutLongBackoff() async throws {
         let events = ControlledMusicEvents()
         let provider = MusicMediaProvider(events: events)
@@ -402,6 +544,7 @@ private actor ControlledMusicEvents: MusicEvents {
     private(set) var readCount = 0
     private(set) var authorizationCount = 0
     private(set) var artworkReads = 0
+    private var artworkSequence: [Data?]?
 
     init(readError: MusicEventError? = nil, authorizationError: MusicEventError? = nil,
          holdFirstRead: Bool = false, delayedArtwork: Data? = nil, missingArtworkReads: Int = 1,
@@ -505,10 +648,16 @@ private actor ControlledMusicEvents: MusicEvents {
 
     func artwork(for track: TrackIdentity, session: MusicSession) -> Data? {
         artworkReads += 1
+        if let artworkSequence, !artworkSequence.isEmpty {
+            let index = min(artworkReads - 1, artworkSequence.count - 1)
+            return artworkSequence[index]
+        }
         return artworkReads > missingArtworkReads ? delayedArtwork : nil
     }
     func outputs(_ session: MusicSession) -> [MusicOutput] { selectedOutput.map { [$0] } ?? [] }
     func applyOutputChanges() { appliesOutput = true }
+
+    func setArtworkSequence(_ sequence: [Data?]) { artworkSequence = sequence }
 
     func setReadError(_ error: MusicEventError?) { readError = error }
     func holdNextSnapshot() { holdsNextSnapshot = true }

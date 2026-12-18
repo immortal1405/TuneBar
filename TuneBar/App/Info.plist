@@ -24,5 +24,7 @@
 	<true/>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>TuneBar reads the current track and controls playback in Apple Music when you use its menu bar player.</string>
+	<key>NSHumanReadableCopyright</key>
+	<string>Copyright © 2026 immortal1405. Released under the MIT License.</string>
 </dict>
 </plist>

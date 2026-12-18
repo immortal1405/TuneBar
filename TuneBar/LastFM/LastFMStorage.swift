@@ -7,42 +7,47 @@ struct LastFMCredentials: Codable, Sendable {
     var session: LastFMSession?
 }
 
-struct LastFMKeychain: Sendable {
-    let load: @Sendable () throws -> LastFMCredentials?
-    let save: @Sendable (LastFMCredentials?) throws -> Void
+struct KeychainStore<Value: Codable & Sendable>: Sendable {
+    let load: @Sendable () throws -> Value?
+    let save: @Sendable (Value?) throws -> Void
 
-    static let live = Self(load: {
-        var query = identity
-        query[kSecReturnData as String] = true
-        query[kSecMatchLimit as String] = kSecMatchLimitOne
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        if status == errSecItemNotFound { return nil }
-        try check(status)
-        guard let data = item as? Data else { throw StorageError() }
-        return try JSONDecoder().decode(LastFMCredentials.self, from: data)
-    }, save: { credentials in
-        let query = identity
-        guard let credentials else {
-            let status = SecItemDelete(query as CFDictionary)
-            if status != errSecItemNotFound { try check(status) }
-            return
-        }
-        let data = try JSONEncoder().encode(credentials)
-        let values = [kSecValueData as String: data]
-        let status = SecItemUpdate(query as CFDictionary, values as CFDictionary)
-        if status == errSecItemNotFound {
-            var newItem = query
-            newItem[kSecValueData as String] = data
-            try check(SecItemAdd(newItem as CFDictionary, nil))
-        } else {
+    static func live(service: String, account: String = "credentials") -> Self {
+        Self(load: {
+            var query = Self.identity(service: service, account: account)
+            query[kSecReturnData as String] = true
+            query[kSecMatchLimit as String] = kSecMatchLimitOne
+            var item: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &item)
+            if status == errSecItemNotFound { return nil }
             try check(status)
-        }
-    })
+            guard let data = item as? Data else { throw StorageError() }
+            return try JSONDecoder().decode(Value.self, from: data)
+        }, save: { credentials in
+            let query = Self.identity(service: service, account: account)
+            guard let credentials else {
+                let status = SecItemDelete(query as CFDictionary)
+                if status != errSecItemNotFound { try check(status) }
+                return
+            }
+            let data = try JSONEncoder().encode(credentials)
+            let values = [kSecValueData as String: data]
+            let status = SecItemUpdate(query as CFDictionary, values as CFDictionary)
+            if status == errSecItemNotFound {
+                var newItem = query
+                newItem[kSecValueData as String] = data
+                try check(SecItemAdd(newItem as CFDictionary, nil))
+            } else {
+                try check(status)
+            }
+        })
+    }
 
-    private static var identity: [String: Any] {
-        [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "local.tunebar.app.lastfm",
-         kSecAttrAccount as String: "credentials"]
+    private static func identity(service: String, account: String) -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account
+        ]
     }
 
     private static func check(_ status: OSStatus) throws {
@@ -50,6 +55,12 @@ struct LastFMKeychain: Sendable {
     }
 
     private struct StorageError: Error {}
+}
+
+typealias LastFMKeychain = KeychainStore<LastFMCredentials>
+
+extension KeychainStore where Value == LastFMCredentials {
+    static let live = Self.live(service: "local.tunebar.app.lastfm")
 }
 
 struct ScrobbleOutbox {

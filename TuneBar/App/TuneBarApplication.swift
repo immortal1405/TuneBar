@@ -23,18 +23,25 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     private let statusArtGap: CGFloat = 4
     private let clickPanel = ClickPlayerPanel()
     private let notchPanel = NotchPlayerPanel()
+    private let desktopWindow = DesktopPlayerWindow()
     private let outputPicker = OutputPickerState()
+    private let desktopOutputPicker = OutputPickerState()
     private var workspaceObservers: [NSObjectProtocol] = []
     private var settingsWindow: NSWindow?
-    private var playerMenuTask: Task<Void, Never>?
+    private var outputPickerTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
     private var macOutputTask: Task<[SystemAudioOutput]?, Never>?
     private var macOutputCache: (time: ContinuousClock.Instant, outputs: [SystemAudioOutput])?
     private var previewProvider: MockMediaProvider?
     private var musicProvider: MusicMediaProvider?
     private var store: MediaStore?
     private var artworkStore: ArtworkStore?
+    private var listenBrainz: ListenBrainzModel?
     private var lastFM: LastFMModel?
     private var scenarios: [MockScenario] = []
+
+    private var isRunningTests: Bool {
+        ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let process = ProcessInfo.processInfo
@@ -44,9 +51,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             let provider = MusicMediaProvider()
             musicProvider = provider
             store = MediaStore(provider: provider, initial: .closed)
+            let listenBrainz = ListenBrainzModel()
             let lastFM = LastFMModel()
+            self.listenBrainz = listenBrainz
             self.lastFM = lastFM
-            store?.onListeningEvent = { [weak lastFM] event in lastFM?.receive(event) }
+            store?.onListeningEvent = { [weak self] event in self?.sendListeningEvent(event) }
             let artwork = ArtworkStore(provider: provider)
             artwork.onChange = { [weak self] image in self?.updateStatusImage(image) }
             store?.onSnapshot = { [weak artwork] snapshot in
@@ -58,29 +67,48 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         store?.onTrackChange = { [weak self] track in
-            if track == nil { self?.artworkStore?.update(to: nil) }
-            self?.notchPanel.setTrackReady(track != nil)
-            if self?.outputPicker.isPresented == true { self?.closeOutputPicker() }
+            guard let self else { return }
+            if track == nil { self.artworkStore?.update(to: nil) }
+            self.notchPanel.setTrackReady(track != nil)
+            if self.outputPicker.isPresented { self.closeOutputPicker(self.outputPicker, forClickPanel: true) }
+            if self.desktopOutputPicker.isPresented { self.closeOutputPicker(self.desktopOutputPicker, forClickPanel: false) }
         }
         store?.onPlaybackChange = { [weak self] playback in self?.updateStatusPlayback(playback) }
         store?.onIdleChange = { [weak self] in self?.updateStatusVisibility() }
         clickPanel.onVisibilityChange = { [weak self] visible in
             guard let self else { return }
             self.statusSelection.panelOpen = visible
-            if !visible { self.closeOutputPicker() }
+            if !visible { self.closeOutputPicker(self.outputPicker, forClickPanel: true) }
             self.notchPanel.setClickPlayerOpen(visible)
-            self.musicProvider?.setExpanded(visible)
+            self.updateExpandedSurfaceState()
             if visible, self.musicProvider != nil, self.cachedMacOutputs == nil {
                 Task { [weak self] in _ = await self?.discoverMacOutputs() }
             }
         }
-        notchPanel.onVisibilityChange = { [weak self] visible in
-            self?.musicProvider?.setExpanded(visible)
+        notchPanel.onVisibilityChange = { [weak self] _ in
+            self?.updateExpandedSurfaceState()
+        }
+        desktopWindow.onVisibilityChange = { [weak self] visible in
+            guard let self else { return }
+            if !visible, self.desktopOutputPicker.isPresented {
+                self.closeOutputPicker(self.desktopOutputPicker, forClickPanel: false)
+            }
+            self.updateExpandedSurfaceState()
+            if visible {
+                self.musicProvider?.reconnectIfNeeded()
+                if self.cachedMacOutputs == nil {
+                    Task { [weak self] in _ = await self?.discoverMacOutputs() }
+                }
+            }
+        }
+        desktopWindow.onOpenStateChange = { [weak self] _ in
+            self?.updateActivationPolicy()
         }
         notchPanel.content = { [weak self] in
             guard let self, let store = self.store, store.state.snapshot != nil else { return nil }
             return self.playerView(store: store, isNotch: true)
         }
+        buildMainMenu()
         observeDisplayContext()
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
@@ -121,9 +149,26 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         Task { [weak self] in
             guard let self, let store = self.store else { return }
             self.clickPanel.prepare { self.clickContent(store: store) }
+            self.clickPanel.prepareOutput { self.outputContent(store: store) }
         }
         updateStatusImage(nil)
         updateStatusVisibility()
+        if !isRunningTests && PlayerPreference.openWindowOnLaunch.value() {
+            showDesktopWindow()
+        }
+    }
+
+    private func updateExpandedSurfaceState() {
+        let expanded = clickPanel.isVisible || notchPanel.isVisible
+        musicProvider?.setExpanded(expanded)
+    }
+
+    private func updateActivationPolicy() {
+        guard !isRunningTests else { return }
+        let target: NSApplication.ActivationPolicy = desktopWindow.isOpen ? .regular : .accessory
+        if NSApp.activationPolicy() != target {
+            NSApp.setActivationPolicy(target)
+        }
     }
 
     private func updateStatusVisibility() {
@@ -134,13 +179,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        guard statusItem?.isVisible == false else { return true }
-        showSettings()
+        if statusItem?.isVisible == false && !desktopWindow.isOpen {
+            showSettings()
+            return false
+        }
+        showDesktopWindow()
         return false
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
-        if statusItem?.isVisible == false && settingsWindow?.isVisible != true {
+        if statusItem?.isVisible == false && settingsWindow?.isVisible != true && !desktopWindow.isOpen {
             showSettings()
         }
     }
@@ -211,24 +259,29 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             activationPoint = nil
         }
+        clickPanel.prepareOutput { outputContent(store: store) }
         clickPanel.show(under: button, aligningTo: statusDisc, activationPoint: activationPoint,
                         size: PlayerPlacement.clickSize(for: store.state),
                         content: clickContent(store: store))
     }
 
     private func clickContent(store: MediaStore) -> some View {
-        VStack(spacing: OutputPickerView.spacing) {
-            playerView(store: store)
-                .clipShape(RoundedRectangle(cornerRadius: 16))
-            OutputPickerAttachment(
-                state: outputPicker,
-                artwork: artworkStore,
-                close: { [weak self] in self?.closeOutputPicker() },
-                select: { [weak self] route in self?.selectOutput(route) },
-                openSettings: { [weak self] in self?.openSoundSettings() }
-            )
-        }
-        .frame(maxHeight: .infinity, alignment: .top)
+        playerView(store: store)
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func outputContent(store: MediaStore) -> some View {
+        OutputPickerAttachment(
+            state: outputPicker,
+            artwork: artworkStore,
+            alwaysRender: true,
+            close: { [weak self] in
+                guard let self else { return }
+                self.closeOutputPicker(self.outputPicker, forClickPanel: true)
+            },
+            select: { [weak self] route in self?.selectOutput(route, picker: self?.outputPicker, forClickPanel: true) },
+            openSettings: { [weak self] in self?.openSoundSettings() }
+        )
     }
 
     private func playerView(store: MediaStore, isNotch: Bool = false) -> PlayerView {
@@ -240,8 +293,12 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             openMusic: { [weak self] in self?.openMusic() },
             artworkStore: artworkStore,
             isNotch: isNotch,
-            openOutputMenu: showsOutputMenu ? { [weak self] in self?.toggleOutputPicker() } : nil,
+            openOutputMenu: showsOutputMenu ? { [weak self] in
+                guard let self else { return }
+                self.toggleOutputPicker(self.outputPicker, forClickPanel: true)
+            } : nil,
             outputPicker: showsOutputMenu ? outputPicker : nil,
+            openDesktopWindow: isNotch ? nil : { [weak self] in self?.showDesktopWindow() },
             isPresented: { [weak self] in
                 guard let self else { return false }
                 return isNotch ? self.notchPanel.isVisible : self.clickPanel.isVisible
@@ -250,30 +307,58 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         )
     }
 
-    private func toggleOutputPicker() {
-        if outputPicker.isPresented {
-            closeOutputPicker()
+    private func desktopView(store: MediaStore) -> DesktopPlayerView {
+        let showsOutputMenu = musicProvider != nil
+        return DesktopPlayerView(
+            store: store,
+            isPreview: previewProvider != nil,
+            retry: { [weak self] in self?.musicProvider?.retry() },
+            openMusic: { [weak self] in self?.openMusic() },
+            openSettings: { [weak self] in self?.showSettings() },
+            artworkStore: artworkStore,
+            openOutputMenu: showsOutputMenu ? { [weak self] in
+                guard let self else { return }
+                self.toggleOutputPicker(self.desktopOutputPicker, forClickPanel: false)
+            } : nil,
+            closeOutputMenu: showsOutputMenu ? { [weak self] in
+                guard let self else { return }
+                self.closeOutputPicker(self.desktopOutputPicker, forClickPanel: false)
+            } : nil,
+            selectOutput: showsOutputMenu ? { [weak self] route in
+                self?.selectOutput(route, picker: self?.desktopOutputPicker, forClickPanel: false)
+            } : nil,
+            openSoundSettings: { [weak self] in self?.openSoundSettings() },
+            outputPicker: showsOutputMenu ? desktopOutputPicker : nil,
+            isPresented: { [weak self] in self?.desktopWindow.isVisible == true }
+        )
+    }
+
+    private func toggleOutputPicker(_ picker: OutputPickerState, forClickPanel: Bool) {
+        if picker.isPresented {
+            closeOutputPicker(picker, forClickPanel: forClickPanel)
             return
         }
-        guard playerMenuTask == nil, let provider = musicProvider, let store,
+        let taskKey = ObjectIdentifier(picker)
+        guard outputPickerTasks[taskKey] == nil, let provider = musicProvider, let store,
               let track = store.state.snapshot?.identity else { return }
-        outputPicker.prepare(generation: track.sessionGeneration, macOutputs: cachedMacOutputs)
-        clickPanel.setOutputPickerVisible(true)
-        let motion: Animation? = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeOut(duration: 0.11)
-        withAnimation(motion) { outputPicker.isPresented = true }
+        picker.prepare(generation: track.sessionGeneration, macOutputs: cachedMacOutputs)
+        let motion: Animation? = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+            ? nil : (forClickPanel ? .easeOut(duration: 0.14) : .spring(duration: 0.22, bounce: 0.1))
+        withAnimation(motion) { picker.isPresented = true }
+        if forClickPanel { clickPanel.setOutputPickerVisible(true) }
 
-        playerMenuTask = Task { [weak self] in
+        outputPickerTasks[taskKey] = Task { [weak self] in
             guard let self else { return }
-            defer { if !Task.isCancelled { self.playerMenuTask = nil } }
-            async let mac: Void = self.showMacOutputs(for: track)
+            defer { if !Task.isCancelled { self.outputPickerTasks[taskKey] = nil } }
+            async let mac: Void = self.showMacOutputs(for: track, into: picker)
             do {
                 let music = try await provider.outputs()
-                if !Task.isCancelled, outputPicker.isPresented, store.state.snapshot?.identity == track {
-                    outputPicker.receiveMusic(music, generation: track.sessionGeneration, error: nil)
+                if !Task.isCancelled, picker.isPresented, store.state.snapshot?.identity == track {
+                    picker.receiveMusic(music, generation: track.sessionGeneration, error: nil)
                 }
             } catch {
-                if !Task.isCancelled, outputPicker.isPresented, store.state.snapshot?.identity == track {
-                    outputPicker.receiveMusic([], generation: track.sessionGeneration, error: error.localizedDescription)
+                if !Task.isCancelled, picker.isPresented, store.state.snapshot?.identity == track {
+                    picker.receiveMusic([], generation: track.sessionGeneration, error: error.localizedDescription)
                 }
             }
             await mac
@@ -295,24 +380,27 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         return outputs ?? []
     }
 
-    private func showMacOutputs(for track: TrackIdentity) async {
+    private func showMacOutputs(for track: TrackIdentity, into picker: OutputPickerState) async {
         let outputs = await discoverMacOutputs()
-        guard !Task.isCancelled, outputPicker.isPresented, store?.state.snapshot?.identity == track else { return }
-        outputPicker.mac = outputs
+        guard !Task.isCancelled, picker.isPresented, store?.state.snapshot?.identity == track else { return }
+        picker.mac = outputs
     }
 
-    private func closeOutputPicker() {
-        playerMenuTask?.cancel()
-        playerMenuTask = nil
-        let motion: Animation? = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeOut(duration: 0.11)
-        withAnimation(motion) { outputPicker.isPresented = false }
-        clickPanel.setOutputPickerVisible(false)
+    private func closeOutputPicker(_ picker: OutputPickerState, forClickPanel: Bool) {
+        let taskKey = ObjectIdentifier(picker)
+        outputPickerTasks[taskKey]?.cancel()
+        outputPickerTasks[taskKey] = nil
+        let motion: Animation? = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? nil : .easeOut(duration: 0.14)
+        withAnimation(motion) { picker.isPresented = false }
+        if forClickPanel { clickPanel.setOutputPickerVisible(false) }
     }
 
-    private func selectOutput(_ output: MusicOutput) {
+    private func selectOutput(_ output: MusicOutput, picker: OutputPickerState?, forClickPanel: Bool) {
         guard let store, let track = store.state.snapshot?.identity else { return }
-        outputPicker.invalidateMusic()
-        closeOutputPicker()
+        if let picker {
+            picker.invalidateMusic()
+            closeOutputPicker(picker, forClickPanel: forClickPanel)
+        }
         Task { await store.send(.selectOutput(output), expectedTrack: track) }
     }
 
@@ -326,6 +414,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         clickPanel.dismiss()
         guard let button = statusItem?.button else { return }
         let menu = NSMenu()
+        let windowTitle = desktopWindow.isOpen ? "Show Player Window" : "Open Player Window"
+        menu.addItem(withTitle: windowTitle, action: #selector(showDesktopWindow), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Open Music", action: #selector(openMusic), keyEquivalent: "").target = self
         menu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: "").target = self
         menu.addItem(.separator())
@@ -336,6 +426,87 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func showAccessibleStatusMenu() -> Bool {
         showStatusMenu()
         return true
+    }
+
+    @objc private func showDesktopWindow() {
+        clickPanel.dismiss()
+        guard let store else { return }
+        if !isRunningTests && NSApp.activationPolicy() != .regular {
+            NSApp.setActivationPolicy(.regular)
+        }
+        desktopWindow.show { desktopView(store: store) }
+        if !NSApp.isActive { NSApp.activate() }
+    }
+
+    @objc private func togglePlaybackFromMenu() {
+        guard let store, let snapshot = store.state.snapshot else { return }
+        let command: MediaCommand = snapshot.playback == .playing ? .pause : .play
+        Task { await store.send(command) }
+    }
+
+    @objc private func previousTrackFromMenu() {
+        guard let store else { return }
+        Task { await store.send(.previous) }
+    }
+
+    @objc private func nextTrackFromMenu() {
+        guard let store else { return }
+        Task { await store.send(.next) }
+    }
+
+    private func buildMainMenu() {
+        let mainMenu = NSMenu()
+
+        let appItem = NSMenuItem()
+        let appMenu = NSMenu()
+        appMenu.addItem(withTitle: "About TuneBar", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
+        settingsItem.target = self
+        appMenu.addItem(settingsItem)
+        appMenu.addItem(.separator())
+        appMenu.addItem(withTitle: "Hide TuneBar", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthers = NSMenuItem(title: "Hide Others", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        hideOthers.keyEquivalentModifierMask = [.command, .option]
+        appMenu.addItem(hideOthers)
+        appMenu.addItem(withTitle: "Show All", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        appMenu.addItem(.separator())
+        let quitItem = NSMenuItem(title: "Quit TuneBar", action: #selector(quit), keyEquivalent: "q")
+        quitItem.target = self
+        appMenu.addItem(quitItem)
+        appItem.submenu = appMenu
+        mainMenu.addItem(appItem)
+
+        let playbackItem = NSMenuItem()
+        let playbackMenu = NSMenu(title: "Playback")
+        let playPauseItem = NSMenuItem(title: "Play / Pause", action: #selector(togglePlaybackFromMenu), keyEquivalent: "p")
+        playPauseItem.target = self
+        playbackMenu.addItem(playPauseItem)
+        let prevItem = NSMenuItem(title: "Previous Track", action: #selector(previousTrackFromMenu), keyEquivalent: "[")
+        prevItem.target = self
+        playbackMenu.addItem(prevItem)
+        let nextItem = NSMenuItem(title: "Next Track", action: #selector(nextTrackFromMenu), keyEquivalent: "]")
+        nextItem.target = self
+        playbackMenu.addItem(nextItem)
+        playbackMenu.addItem(.separator())
+        let musicItem = NSMenuItem(title: "Open Music", action: #selector(openMusic), keyEquivalent: "")
+        musicItem.target = self
+        playbackMenu.addItem(musicItem)
+        playbackItem.submenu = playbackMenu
+        mainMenu.addItem(playbackItem)
+
+        let windowItem = NSMenuItem()
+        let windowMenu = NSMenu(title: "Window")
+        windowMenu.addItem(withTitle: "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        windowMenu.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windowMenu.addItem(.separator())
+        let playerWindowItem = NSMenuItem(title: "Player Window", action: #selector(showDesktopWindow), keyEquivalent: "0")
+        playerWindowItem.target = self
+        windowMenu.addItem(playerWindowItem)
+        windowItem.submenu = windowMenu
+        mainMenu.addItem(windowItem)
+
+        NSApp.mainMenu = mainMenu
     }
 
     @objc private func openMusic() {
@@ -360,6 +531,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
                 onNotchHoverChange: { [weak self] enabled in self?.notchPanel.isEnabled = enabled },
                 onCatalogLookupChange: { [weak self] enabled in self?.artworkStore?.setCatalogLookupEnabled(enabled) },
                 onIdleVisibilityChange: { [weak self] in self?.updateStatusVisibility() },
+                openDesktopWindow: { [weak self] in self?.showDesktopWindow() },
+                listenBrainz: listenBrainz,
                 lastFM: lastFM
             ))
             let window = NSWindow(contentViewController: controller)
@@ -392,19 +565,24 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         observe(NSWorkspace.activeSpaceDidChangeNotification) { $0.dismissPlayersForContextChange() }
         observe(NSWorkspace.screensDidSleepNotification) { app in
-            app.lastFM?.receive(.discontinuity)
+            app.sendListeningEvent(.discontinuity)
             app.notchPanel.setDisplaysAwake(false)
             app.dismissPlayersForContextChange()
         }
         observe(NSWorkspace.screensDidWakeNotification) { $0.notchPanel.setDisplaysAwake(true) }
         observe(NSWorkspace.sessionDidResignActiveNotification) { app in
-            app.lastFM?.receive(.discontinuity)
+            app.sendListeningEvent(.discontinuity)
             app.notchPanel.setSessionAvailable(false)
             app.dismissPlayersForContextChange()
         }
         observe(NSWorkspace.sessionDidBecomeActiveNotification) { $0.notchPanel.setSessionAvailable(true) }
-        observe(NSWorkspace.willSleepNotification) { $0.lastFM?.receive(.discontinuity) }
-        observe(NSWorkspace.didWakeNotification) { $0.lastFM?.receive(.discontinuity) }
+        observe(NSWorkspace.willSleepNotification) { $0.sendListeningEvent(.discontinuity) }
+        observe(NSWorkspace.didWakeNotification) { $0.sendListeningEvent(.discontinuity) }
+    }
+
+    private func sendListeningEvent(_ event: ListeningEvent) {
+        listenBrainz?.receive(event)
+        lastFM?.receive(event)
     }
 
     private func observe(_ name: NSNotification.Name, _ action: @escaping @MainActor @Sendable (AppDelegate) -> Void) {
@@ -421,6 +599,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        for task in outputPickerTasks.values { task.cancel() }
+        outputPickerTasks.removeAll()
+        desktopWindow.close()
         notchPanel.setTrackReady(false)
         clickPanel.dismiss()
         store?.stopObserving()

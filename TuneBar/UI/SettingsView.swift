@@ -4,11 +4,13 @@ import SwiftUI
 struct SettingsView: View {
     private enum Page: String, CaseIterable {
         case general = "General"
+        case listenBrainz = "ListenBrainz"
         case lastFM = "Last.fm"
 
         var symbol: String {
             switch self {
             case .general: "slider.horizontal.3"
+            case .listenBrainz: "headphones"
             case .lastFM: "music.note.list"
             }
         }
@@ -21,6 +23,8 @@ struct SettingsView: View {
     let onNotchHoverChange: (Bool) -> Void
     let onCatalogLookupChange: (Bool) -> Void
     let onIdleVisibilityChange: () -> Void
+    var openDesktopWindow: (() -> Void)?
+    var listenBrainz: ListenBrainzModel?
     var lastFM: LastFMModel?
     @State private var page: Page = .general
     @State private var selection = "closed"
@@ -29,20 +33,37 @@ struct SettingsView: View {
     @AppStorage(PlayerPreference.catalogArtwork.rawValue) private var catalogLookupEnabled = PlayerPreference.catalogArtwork.defaultValue
     @AppStorage(PlayerPreference.hideWhenIdle.rawValue) private var hideWhenIdle = PlayerPreference.hideWhenIdle.defaultValue
     @AppStorage(PlayerPreference.totalDuration.rawValue) private var showsTotalDuration = PlayerPreference.totalDuration.defaultValue
+    @AppStorage(PlayerPreference.openWindowOnLaunch.rawValue) private var openWindowOnLaunch = PlayerPreference.openWindowOnLaunch.defaultValue
 
     private var accent: Color {
         colorScheme == .dark ? Color(red: 0.81, green: 0.64, blue: 0.45) : Color(red: 0.51, green: 0.32, blue: 0.17)
     }
 
+    private var visiblePages: [Page] {
+        Page.allCases.filter {
+            switch $0 {
+            case .general: true
+            case .listenBrainz: listenBrainz != nil
+            case .lastFM: lastFM != nil
+            }
+        }
+    }
+
     var body: some View {
-        if let lastFM {
+        if listenBrainz != nil || lastFM != nil {
             HStack(spacing: 0) {
                 navigation
                 Divider()
                 ZStack {
                     general.settingsPageVisibility(page == .general)
-                    LastFMSettingsView(model: lastFM, isSelected: page == .lastFM)
-                        .settingsPageVisibility(page == .lastFM)
+                    if let listenBrainz {
+                        ListenBrainzSettingsView(model: listenBrainz, isSelected: page == .listenBrainz)
+                            .settingsPageVisibility(page == .listenBrainz)
+                    }
+                    if let lastFM {
+                        LastFMSettingsView(model: lastFM, isSelected: page == .lastFM)
+                            .settingsPageVisibility(page == .lastFM)
+                    }
                 }
             }
             .frame(width: 650, height: 530)
@@ -56,7 +77,7 @@ struct SettingsView: View {
 
     private var navigation: some View {
         VStack(spacing: 5) {
-            ForEach(Page.allCases, id: \.self) { item in
+            ForEach(visiblePages, id: \.self) { item in
                 Button {
                     page = item
                 } label: {
@@ -108,7 +129,14 @@ struct SettingsView: View {
                                    symbol: "photo", isOn: $catalogLookupEnabled)
                         .onChange(of: catalogLookupEnabled) { _, enabled in onCatalogLookupChange(enabled) }
                 }
-                SettingsGroup("Menu bar") {
+                SettingsGroup("Window & Menu bar") {
+                    SettingsToggle("Open player window at launch",
+                                   detail: "Closing the window keeps TuneBar running in the menu bar and notch.",
+                                   symbol: "macwindow", isOn: $openWindowOnLaunch)
+                    if let openDesktopWindow {
+                        Button("Show Player Window", action: openDesktopWindow)
+                    }
+                    Divider()
                     LaunchAtLoginSetting()
                     Divider()
                     SettingsToggle("Hide the icon when idle", detail: "Reopen TuneBar from Spotlight to get back to Settings.",
@@ -124,6 +152,10 @@ struct SettingsView: View {
                                    isOn: $notchHoverEnabled)
                         .onChange(of: notchHoverEnabled) { _, enabled in onNotchHoverChange(enabled) }
                     Divider()
+                    if let openDesktopWindow {
+                        Button("Show Player Window", action: openDesktopWindow)
+                        Divider()
+                    }
                     Picker("Sample playback", selection: $selection) {
                         ForEach(scenarios) { scenario in
                             Text(scenario.title).tag(scenario.id)

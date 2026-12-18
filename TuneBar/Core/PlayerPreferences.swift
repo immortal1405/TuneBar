@@ -5,6 +5,7 @@ enum PlayerPreference: String {
     case catalogArtwork = "lookupMissingAlbumCovers"
     case totalDuration = "playerShowsTotalDuration"
     case hideWhenIdle = "hideWhenIdle"
+    case openWindowOnLaunch = "openDesktopWindowOnLaunch"
 
     var defaultValue: Bool { self == .notchHover }
 

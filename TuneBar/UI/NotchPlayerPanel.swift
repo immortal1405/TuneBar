@@ -102,8 +102,7 @@ final class NotchPlayerPanel {
     private func updateSampling() {
         guard isEnabled, trackReady, !clickPlayerOpen, sessionAvailable, displaysAwake,
               NSScreen.screens.contains(where: { $0.safeAreaInsets.top > 0 }) else {
-            timer?.invalidate()
-            timer = nil
+            stopFallbackTimer()
             if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
             if let localMouseMonitor { NSEvent.removeMonitor(localMouseMonitor) }
             mouseMonitor = nil
@@ -112,7 +111,7 @@ final class NotchPlayerPanel {
             hide()
             return
         }
-        guard timer == nil else { return }
+        guard mouseMonitor == nil else { return }
         let motion: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged, .rightMouseDragged]
         mouseMonitor = NSEvent.addGlobalMonitorForEvents(matching: motion) { [weak self] _ in
             MainActor.assumeIsolated { self?.samplePointer() }
@@ -121,13 +120,6 @@ final class NotchPlayerPanel {
             self?.samplePointer()
             return event
         }
-        // Sample as a fallback where the system does not deliver a movement event behind the notch.
-        let timer = Timer(timeInterval: 0.024, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.samplePointer() }
-        }
-        self.timer = timer
-        timer.tolerance = 0.002
-        RunLoop.main.add(timer, forMode: .common)
         if window == nil, let placement = NSScreen.screens.lazy.compactMap({ Self.placement(on: $0) }).first {
             _ = prepare(at: placement)
         }
@@ -136,9 +128,46 @@ final class NotchPlayerPanel {
 
     private func samplePointer() {
         let pointer = NSEvent.mouseLocation
-        guard pointer != lastPointer || pending != nil || leftAt != nil else { return }
-        lastPointer = pointer
-        movePointer(to: pointer, over: Self.placement(at: pointer), at: .now)
+        if pointer != lastPointer || pending != nil || leftAt != nil {
+            lastPointer = pointer
+            movePointer(to: pointer, over: Self.placement(at: pointer), at: .now)
+        }
+        updateFallbackTimer(for: pointer)
+    }
+
+    private func updateFallbackTimer(for pointer: CGPoint) {
+        let needsTimer = shownAt != nil || pending != nil || leftAt != nil || Self.isPointerNearNotchTop(pointer)
+        if needsTimer {
+            guard timer == nil else { return }
+            // Sample as a fallback where the system does not deliver a movement event behind the notch.
+            let timer = Timer(timeInterval: 0.024, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.samplePointer() }
+            }
+            self.timer = timer
+            timer.tolerance = 0.002
+            RunLoop.main.add(timer, forMode: .common)
+        } else {
+            stopFallbackTimer()
+        }
+    }
+
+    private func stopFallbackTimer() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    private static func isPointerNearNotchTop(_ pointer: CGPoint) -> Bool {
+        NSScreen.screens.contains { screen in
+            guard screen.safeAreaInsets.top > 0 else { return false }
+            let bandHeight = max(80, screen.safeAreaInsets.top + 36)
+            let band = CGRect(
+                x: screen.frame.minX,
+                y: screen.frame.maxY - bandHeight,
+                width: screen.frame.width,
+                height: bandHeight
+            )
+            return band.contains(pointer)
+        }
     }
 
     func movePointer(to pointer: CGPoint, over target: @autoclosure () -> NotchPlacement?, at now: ContinuousClock.Instant) {

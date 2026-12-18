@@ -52,9 +52,16 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
         override var canBecomeKey: Bool { true }
     }
 
+    private final class OutputWindow: NSPanel {
+        override var canBecomeKey: Bool { false }
+    }
+
     private var window: Window?
+    private var outputWindow: OutputWindow?
     private var closeTask: Task<Void, Never>?
+    private var outputCloseTask: Task<Void, Never>?
     private let presentation = ClickPresentation()
+    private let outputPresentation = ClickPresentation()
     private var playerSize = PlayerPlacement.clickSize
     private var outputPickerVisible = false
     private var attachment: (leadingX: CGFloat, menuBarBottom: CGFloat, screen: NSScreen, usesPointerFallback: Bool)?
@@ -63,8 +70,15 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
     private var mouseMonitor: Any?
     private var localMonitor: Any?
     private let logger = Logger(subsystem: "local.tunebar.app", category: "ClickPlayer")
+    private let dismissesOnResignKey: Bool
     var onVisibilityChange: (Bool) -> Void = { _ in }
     var isVisible: Bool { presentation.isOpen }
+    var isOutputPickerVisible: Bool { outputPickerVisible }
+
+    init(dismissesOnResignKey: Bool = true) {
+        self.dismissesOnResignKey = dismissesOnResignKey
+        super.init()
+    }
 
     func prepare<Content: View>(@ViewBuilder content: () -> Content) {
         guard window == nil else { return }
@@ -80,6 +94,23 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
         window.configurePlayerOverlay()
         window.isReleasedWhenClosed = false
         self.window = window
+    }
+
+    func prepareOutput<Content: View>(@ViewBuilder content: () -> Content) {
+        guard outputWindow == nil else { return }
+        let size = Self.outputWindowSize
+        let panel = OutputWindow(contentRect: CGRect(origin: .zero, size: size),
+                                 styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+        let host = NSHostingView(rootView: OutputPickerPresentation(content: content(), presentation: outputPresentation))
+        host.sizingOptions = []
+        panel.contentView = host
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.hasShadow = false
+        panel.configurePlayerOverlay()
+        panel.ignoresMouseEvents = true
+        panel.isReleasedWhenClosed = false
+        outputWindow = panel
     }
 
     func show<Content: View>(
@@ -104,6 +135,11 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
         guard let window else { return }
         closeTask?.cancel()
         closeTask = nil
+        outputCloseTask?.cancel()
+        outputCloseTask = nil
+        outputWindow?.ignoresMouseEvents = true
+        outputWindow?.orderOut(nil)
+        outputPresentation.isOpen = false
         window.delegate = self
         window.ignoresMouseEvents = false
         anchor = button
@@ -132,6 +168,7 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
         attachment = nil
         window.delegate = nil
         window.ignoresMouseEvents = true
+        hideOutputWindow(immediate: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
         presentation.isOpen = false
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             window.orderOut(nil)
@@ -148,27 +185,81 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
     }
 
     func windowDidResignKey(_ notification: Notification) {
-        guard let window, notification.object as? NSWindow === window else { return }
+        guard dismissesOnResignKey, let window, notification.object as? NSWindow === window else { return }
         dismissForExternalClick(at: NSEvent.mouseLocation)
     }
 
     func setPlayerSize(_ size: CGSize) {
         guard size != playerSize else { return }
         playerSize = size
+        if size != PlayerPlacement.clickSize, outputPickerVisible {
+            hideOutputWindow(immediate: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        }
         resizeForContent()
     }
 
     func setOutputPickerVisible(_ visible: Bool) {
         guard outputPickerVisible != visible else { return }
-        outputPickerVisible = visible
-        resizeForContent()
+        if visible {
+            showOutputWindow()
+        } else {
+            hideOutputWindow(immediate: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
+        }
+    }
+
+    private static let outputShadowPadding: CGFloat = 20
+
+    private static var outputWindowSize: CGSize {
+        CGSize(
+            width: PlayerPlacement.clickSize.width + 2 * outputShadowPadding,
+            height: OutputPickerView.height + OutputPickerView.spacing + outputShadowPadding
+        )
+    }
+
+    private func showOutputWindow() {
+        guard isVisible, playerSize == PlayerPlacement.clickSize, let window, let attachment,
+              let outputWindow else {
+            outputPickerVisible = false
+            return
+        }
+        outputPickerVisible = true
+        outputCloseTask?.cancel()
+        outputCloseTask = nil
+        let frame = outputFrame(below: window.frame, visibleFrame: attachment.screen.visibleFrame)
+        outputWindow.setFrame(frame, display: false)
+        outputWindow.ignoresMouseEvents = false
+        outputWindow.order(.below, relativeTo: window.windowNumber)
+        outputPresentation.isOpen = true
+    }
+
+    private func hideOutputWindow(immediate: Bool) {
+        outputPickerVisible = false
+        outputCloseTask?.cancel()
+        outputCloseTask = nil
+        guard let outputWindow else { return }
+        outputWindow.ignoresMouseEvents = true
+        outputPresentation.isOpen = false
+        if immediate {
+            outputWindow.orderOut(nil)
+        } else {
+            outputCloseTask = Task { [weak self, weak outputWindow] in
+                do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+                guard let self, !self.outputPickerVisible else { return }
+                outputWindow?.orderOut(nil)
+                self.outputCloseTask = nil
+            }
+        }
+    }
+
+    private func outputFrame(below playerFrame: CGRect, visibleFrame: CGRect) -> CGRect {
+        let shadow = Self.outputShadowPadding
+        let size = Self.outputWindowSize
+        let y = max(visibleFrame.minY - shadow, playerFrame.minY - OutputPickerView.height - OutputPickerView.spacing - shadow)
+        return CGRect(x: playerFrame.minX - shadow, y: y, width: size.width, height: size.height)
     }
 
     private func resizeForContent() {
         guard isVisible, let window, let attachment else { return }
-        let extra = outputPickerVisible && playerSize == PlayerPlacement.clickSize
-            ? OutputPickerView.height + OutputPickerView.spacing : 0
-        let size = CGSize(width: playerSize.width, height: playerSize.height + extra)
         let leadingX: CGFloat
         if !attachment.usesPointerFallback, let anchor, let buttonWindow = anchor.window,
            buttonWindow.screen?.frame == attachment.screen.frame {
@@ -178,7 +269,7 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
         } else {
             leadingX = attachment.leadingX
         }
-        let frame = PlayerPlacement.click(leadingX: leadingX, size: size,
+        let frame = PlayerPlacement.click(leadingX: leadingX, size: playerSize,
                                           visibleFrame: attachment.screen.visibleFrame, menuBarBottom: attachment.menuBarBottom)
         if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             window.setFrame(frame, display: true)
@@ -188,6 +279,9 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
                 context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 window.animator().setFrame(frame, display: true)
             }
+        }
+        if outputPickerVisible, let outputWindow {
+            outputWindow.setFrame(outputFrame(below: frame, visibleFrame: attachment.screen.visibleFrame), display: false)
         }
     }
 
@@ -206,12 +300,13 @@ final class ClickPlayerPanel: NSObject, NSWindowDelegate {
         }
         localMonitor = NSEvent.addLocalMonitorForEvents(matching: [clicks, .keyDown]) { [weak self] event in
             guard let self else { return event }
+            let isOwnWindow = event.window === self.window || event.window === self.outputWindow
             if event.type == .keyDown {
-                if event.keyCode == 53, event.window === self.window {
+                if event.keyCode == 53, isOwnWindow {
                     self.dismiss()
                     return nil
                 }
-            } else if event.window !== self.window {
+            } else if !isOwnWindow {
                 let point = event.window?.convertPoint(toScreen: event.locationInWindow) ?? NSEvent.mouseLocation
                 self.dismissForExternalClick(at: point)
             }
@@ -245,5 +340,29 @@ private struct PlayerPresentation<Content: View>: View {
             .opacity(presentation.isOpen || reduceMotion ? 1 : 0)
             .animation(reduceMotion ? nil : .easeOut(duration: presentation.isOpen ? 0.11 : 0.09),
                        value: presentation.isOpen)
+    }
+}
+
+private struct OutputPickerPresentation<Content: View>: View {
+    let content: Content
+    let presentation: ClickPresentation
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let open = presentation.isOpen
+        content
+            .shadow(color: .black.opacity(open ? 0.38 : 0), radius: 14, x: 0, y: 6)
+            .offset(y: open || reduceMotion ? 0 : -14)
+            .scaleEffect(open || reduceMotion ? 1 : 0.975, anchor: .top)
+            .opacity(open || reduceMotion ? 1 : 0)
+            .padding(.top, OutputPickerView.spacing)
+            .padding(.horizontal, 20)
+            .padding(.bottom, 20)
+            .clipped()
+            .environment(\.playerAnimationsActive, open)
+            .animation(
+                reduceMotion ? nil : (open ? .spring(duration: 0.24, bounce: 0.12) : .easeOut(duration: 0.14)),
+                value: open
+            )
     }
 }

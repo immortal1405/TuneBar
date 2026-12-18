@@ -50,6 +50,10 @@ struct MusicStatusCard: View {
     }
 
     static var background: some View {
+        background(showsBorder: true)
+    }
+
+    static func background(showsBorder: Bool) -> some View {
         Rectangle()
             .fill(.ultraThinMaterial)
             .environment(\.colorScheme, .dark)
@@ -58,7 +62,11 @@ struct MusicStatusCard: View {
                 LinearGradient(colors: [Color(red: 0.29, green: 0.24, blue: 0.18).opacity(0.54), .clear],
                                startPoint: .topLeading, endPoint: .bottomTrailing)
             }
-            .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.12), lineWidth: 1) }
+            .overlay {
+                if showsBorder {
+                    RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.12), lineWidth: 1)
+                }
+            }
     }
 
     private func badge(_ symbol: String) -> some View {

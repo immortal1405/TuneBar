@@ -23,16 +23,19 @@ struct PlaybackTests {
         defer { defaults.removePersistentDomain(forName: suite) }
 
         #expect(PlayerPreference.notchHover.value(in: defaults))
+        #expect(!PlayerPreference.openWindowOnLaunch.value(in: defaults))
         #expect(!PlayerPreference.hideWhenIdle.value(in: defaults))
         #expect(!PlayerPreference.totalDuration.value(in: defaults))
         #expect(!PlayerPreference.catalogArtwork.value(in: defaults))
 
         defaults.set(false, forKey: "notchHoverEnabled")
+        defaults.set(true, forKey: "openDesktopWindowOnLaunch")
         defaults.set(true, forKey: "hideWhenIdle")
         defaults.set(true, forKey: "playerShowsTotalDuration")
         defaults.set(true, forKey: "lookupMissingAlbumCovers")
         let reopened = try #require(UserDefaults(suiteName: suite))
         #expect(!PlayerPreference.notchHover.value(in: reopened))
+        #expect(PlayerPreference.openWindowOnLaunch.value(in: reopened))
         #expect(PlayerPreference.hideWhenIdle.value(in: reopened))
         #expect(PlayerPreference.totalDuration.value(in: reopened))
         #expect(PlayerPreference.catalogArtwork.value(in: reopened))

@@ -49,10 +49,14 @@ actor CatalogArtwork {
             ]
             guard let url = components?.url,
                   let data = try await fetch(url, mimePrefix: "application/json", limit: 512 * 1024),
-                  let art = try Self.matchingStorefrontArtwork(in: data, artist: artist, album: album, title: title),
-                  let image = try await fetch(art, mimePrefix: "image/", limit: 1024 * 1024),
-                  ArtworkDecoder.canRead(image) else { continue }
-            return image
+                  let art = try Self.matchingStorefrontArtwork(in: data, artist: artist, album: album, title: title) else { continue }
+            let preferred = Self.preferredStorefrontArtworkURL(art)
+            for candidate in preferred == art ? [art] : [preferred, art] {
+                if let image = try await fetch(candidate, mimePrefix: "image/", limit: 1024 * 1024),
+                   ArtworkDecoder.canRead(image) {
+                    return image
+                }
+            }
         }
         return nil
     }
@@ -68,6 +72,13 @@ actor CatalogArtwork {
             return url
         }
         return nil
+    }
+
+    static func preferredStorefrontArtworkURL(_ url: URL) -> URL {
+        let name = url.lastPathComponent
+        guard name == "100x100bb.jpg" || name == "100x100bb.png" else { return url }
+        let upgraded = name.replacingOccurrences(of: "100x100bb", with: "600x600bb")
+        return url.deletingLastPathComponent().appending(path: upgraded)
     }
 
     private struct StorefrontResponse: Decodable {

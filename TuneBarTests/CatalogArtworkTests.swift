@@ -38,5 +38,8 @@ struct CatalogArtworkTests {
         """.utf8)
         let artwork = try CatalogArtwork.matchingStorefrontArtwork(in: payload, artist: "Artist", album: "Track - Single", title: "Track")
         #expect(artwork?.lastPathComponent == "right.jpg")
+
+        let thumb = try #require(URL(string: "https://is1-ssl.mzstatic.com/image/thumb/a/100x100bb.jpg"))
+        #expect(CatalogArtwork.preferredStorefrontArtworkURL(thumb).lastPathComponent == "600x600bb.jpg")
     }
 }
