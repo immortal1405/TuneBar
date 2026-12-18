@@ -1,0 +1,17 @@
+name: Feature request
+description: Suggest an improvement or new capability for TuneBar
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: Describe the feature and how you would use it.
+    validations:
+      required: true
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Notes / constraints
+      description: Any Music.app, scrobbling, or macOS UI considerations?

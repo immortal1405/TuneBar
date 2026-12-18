@@ -1,29 +1,45 @@
 # TuneBar
 
-TuneBar is a native macOS menu bar controller for Apple's Music app. It includes a circular album-art status item, a click-to-open player, and a compact interactive player beneath the display notch. Music.app handles playback and audio output.
+TuneBar is a free, open-source native macOS menu bar controller for Apple’s Music app (`Music.app`). It includes a circular album-art status item, a click-to-open player card with an attached Audio Output / AirPlay picker, a compact interactive player beneath the display notch, and an optional standalone desktop player window. `Music.app` remains the only playback and audio output engine.
 
-## Project status
+## Features
 
-TuneBar runs as a native menu bar app and reads playback from Music.app. With Music open, click TuneBar's music-note icon and choose **Connect to Music** if prompted. After allowing Automation, click the album-art disc for the player card, or hover just beneath a display notch for the compact player. The card includes shuffle, loop, and an output menu with Music and AirPlay routes plus connected Mac devices. Right-click the status item for Settings, Open Music, and Quit.
+- **Menu bar player:** 20 pt spinning album-art disc and waveform indicator; click to open the player card with artwork-derived palette, seek timeline, transport, favorite, shuffle, loop, and an attached **Audio Output** picker (Music AirPlay routes and Mac audio outputs).
+- **Notch hover player:** Appears when hovering near the display notch, with smooth reveal and full playback controls.
+- **Optional desktop player window:** Adaptive portrait/compact window (`Window → Player Window`) with Spacebar play/pause and an embedded Audio Output overlay.
+- **Missing cover recovery:** Optional artwork lookup via Apple’s iTunes Search API, MusicBrainz, and Cover Art Archive when `Music.app` omits covers.
+- **Optional scrobbling:** Local-only tracking with opt-in **ListenBrainz** (free user token) and **Last.fm** (user-supplied API credentials), durable per-account queues, and macOS Keychain storage.
 
-Open `TuneBar.xcodeproj` in Xcode and run the shared **TuneBar** scheme on My Mac, or build and test from the command line:
+## Requirements & Build
+
+- macOS 15.4 or later
+- Xcode with macOS 15.4+ SDK (Swift 6.0)
+
+Open `TuneBar.xcodeproj` in Xcode and run the **TuneBar** scheme, or build and test from the command line:
 
 ```sh
 xcodebuild -project TuneBar.xcodeproj -scheme TuneBar -configuration Debug -destination 'platform=macOS' -derivedDataPath DerivedData build
 xcodebuild -project TuneBar.xcodeproj -scheme TuneBar -destination 'platform=macOS' -derivedDataPath DerivedData test
 ```
 
-The Debug build appears at `DerivedData/Build/Products/Debug/TuneBar.app`.
+The Debug app is written to `DerivedData/Build/Products/Debug/TuneBar.app`.
 
-For development, launch the app with `--preview` to use synthetic data. Its **Settings** window lets you switch between preview states.
+For UI development without controlling `Music.app`, launch with synthetic playback data:
 
-## Optional Last.fm scrobbling
+```sh
+open DerivedData/Build/Products/Debug/TuneBar.app --args --preview
+```
 
-Open **Settings → Last.fm** and enter your own API key and shared secret. Choose **Connect to Last.fm**, approve TuneBar in your browser, then return to Settings and choose **I’ve Authorized TuneBar**. Turn on **Enable scrobbling** when you’re ready to share listening activity. TuneBar keeps credentials in Keychain and keeps unsent plays in a local queue for the connected account. [Create a Last.fm API account](https://www.last.fm/api/account/create)
+## Optional Scrobbling
 
-## Build a local package
+- **ListenBrainz (Settings → ListenBrainz):** Paste a user token from [listenbrainz.org/settings](https://listenbrainz.org/settings/), review the CC0 public-data notice, and turn on **Enable scrobbling**. No API key or paid account is required.
+- **Last.fm (Settings → Last.fm):** Enter your own API key and shared secret from [last.fm/api/account/create](https://www.last.fm/api/account/create), click **Connect to Last.fm**, approve TuneBar in your browser, return to Settings and choose **I’ve Authorized TuneBar**, then turn on **Enable scrobbling**.
 
-Run the shared test scheme against an optimized build, then package TuneBar:
+Credentials are stored in your macOS Keychain and unsent plays are held in per-account local queues under `~/Library/Application Support/TuneBar/`. See [PRIVACY.md](PRIVACY.md) for full details.
+
+## Build a Local Package
+
+Run the tests against an optimized build, then package TuneBar:
 
 ```sh
 xcodebuild -project TuneBar.xcodeproj -scheme TuneBar -configuration Release \
@@ -31,10 +47,20 @@ xcodebuild -project TuneBar.xcodeproj -scheme TuneBar -configuration Release \
 ./scripts/package-local.sh
 ```
 
-The script writes `build/TuneBar-local.dmg`, `build/TuneBar-local.zip`, and a SHA-256 checksum for each. Both contain the same ad hoc-signed app for Apple Silicon and Intel Macs running macOS 15.4 or later. Open the DMG and drag TuneBar onto the Applications shortcut to install it. These packages are for local use. [Apple’s Developer ID and notarization workflow](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution) covers public distribution.
+The script produces `build/TuneBar-local.dmg`, `build/TuneBar-local.zip`, and SHA-256 checksums for each. Both contain an ad hoc-signed universal app (`arm64` and `x86_64`) for macOS 15.4+.
 
-- [Implementation plan](plan.md)
-- [Architecture](architecture.md)
-- [UI specification](ui/README.md)
-- [Last.fm specification](lastfm.md)
-- [Verification log](docs/verification.md)
+> **Gatekeeper & public distribution note:** Local packages built with ad hoc signing (`CODE_SIGN_IDENTITY=-`) are not notarized by Apple. If you download or share an ad hoc build without a Developer ID signature, macOS Gatekeeper may require explicit approval in **System Settings → Privacy & Security** (or building from source). Distributors signing with an Apple Developer ID should override `PRODUCT_BUNDLE_IDENTIFIER` and follow [Apple’s notarization workflow](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
+
+## Documentation & Policies
+
+- [Privacy policy](PRIVACY.md)
+- [Contributing guide](CONTRIBUTING.md)
+- [Security policy](SECURITY.md)
+- [Code of conduct](CODE_OF_CONDUCT.md)
+- [License](LICENSE)
+
+## Trademarks & License
+
+TuneBar is an independent open-source project and is not affiliated with or endorsed by Apple Inc., MetaBrainz Foundation (ListenBrainz / MusicBrainz), Cover Art Archive, or Last.fm.
+
+Released under the [MIT License](LICENSE).

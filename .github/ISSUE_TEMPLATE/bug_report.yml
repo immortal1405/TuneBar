@@ -1,0 +1,33 @@
+name: Bug report
+description: Report a bug or unexpected behavior in TuneBar
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: What happened, and what did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: How can we reproduce this?
+    validations:
+      required: true
+  - type: input
+    id: macos
+    attributes:
+      label: macOS version
+      placeholder: e.g. macOS 15.4
+    validations:
+      required: true
+  - type: input
+    id: tunebar
+    attributes:
+      label: TuneBar version / commit
+      placeholder: e.g. 0.1.0 or commit SHA
+    validations:
+      required: true
